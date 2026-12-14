@@ -1,0 +1,1099 @@
+﻿#Requires -Version 5.1
+# Crave Clipper - Sitcom Crave's in-house YouTube clipper.
+# A tray app that serves a clipping page at http://localhost:8765 and cuts clips on this PC
+# with yt-dlp + FFmpeg (+ Deno, which yt-dlp needs for YouTube). Clips also come in through a
+# Google Drive queue folder (My Drive\Crave Clipper\Queue) so Claude can send jobs from any chat.
+param([switch]$Background)
+
+$ErrorActionPreference = 'Stop'
+$App       = 'Crave Clipper'
+$Version   = '1.0.0'      # bump this on every change pushed to GitHub - installed copies update themselves
+$UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
+$Port      = 8765
+$BaseUrl   = "http://localhost:$Port/"
+
+$AppDir     = Split-Path -Parent $PSCommandPath
+$DataDir    = Join-Path $env:APPDATA 'CraveClipper'
+$BinDir     = Join-Path $env:LOCALAPPDATA 'CraveClipper\bin'
+$WorkDir    = Join-Path $env:LOCALAPPDATA 'CraveClipper\work'
+$SettingsPath = Join-Path $DataDir 'settings.json'
+$JobsPath     = Join-Path $DataDir 'jobs.json'
+$LogPath      = Join-Path $DataDir 'error.log'
+$SetupStatus  = Join-Path $DataDir 'setup-status.txt'
+$RunKey       = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$LauncherPath = Join-Path $AppDir 'CraveClipper.vbs'
+
+foreach ($d in @($DataDir, $BinDir, $WorkDir)) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null } }
+
+function Write-Log([string]$m) {
+    try { Add-Content -LiteralPath $LogPath -Value ('{0:yyyy-MM-dd HH:mm:ss}  {1}' -f (Get-Date), $m) -Encoding UTF8 } catch {}
+}
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+# ---------------------------------------------------------------- single instance
+$mutex = New-Object System.Threading.Mutex($false, 'Local\CraveClipperApp')
+$gotLock = $false
+try { $gotLock = $mutex.WaitOne(4000) } catch [System.Threading.AbandonedMutexException] { $gotLock = $true }
+if (-not $gotLock) {
+    # already running: just open the page
+    if (-not $Background) { Start-Process $BaseUrl }
+    exit
+}
+
+# ---------------------------------------------------------------- settings
+function Find-DriveRoot {
+    $cands = New-Object System.Collections.ArrayList
+    foreach ($d in [IO.DriveInfo]::GetDrives()) {
+        try { if ($d.DriveType -ne 'Network' -and $d.IsReady) { [void]$cands.Add((Join-Path $d.RootDirectory.FullName 'My Drive')) } } catch {}
+    }
+    [void]$cands.Add((Join-Path $env:USERPROFILE 'My Drive'))
+    [void]$cands.Add((Join-Path $env:USERPROFILE 'Google Drive\My Drive'))
+    [void]$cands.Add((Join-Path $env:USERPROFILE 'Google Drive'))
+    foreach ($p in $cands) { if (Test-Path -LiteralPath $p) { return $p } }
+    return $null
+}
+
+$Defaults = [ordered]@{
+    OutDir           = (Join-Path ([Environment]::GetFolderPath('MyVideos')) 'Sitcom Crave Clips')
+    QueueDir         = ''
+    Cookies          = ''
+    Formats          = @('16x9', '4x5')
+    Mode             = 'fit'
+    StartWithWindows = $true
+    LastToolUpdate   = ''
+}
+
+function Load-Settings {
+    $s = [ordered]@{}
+    foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
+    if (Test-Path -LiteralPath $SettingsPath) {
+        try {
+            $j = [IO.File]::ReadAllText($SettingsPath) | ConvertFrom-Json
+            foreach ($p in $j.PSObject.Properties) { if ($s.Contains($p.Name)) { $s[$p.Name] = $p.Value } }
+        } catch { Write-Log "settings: $_" }
+    }
+    if (-not $s['QueueDir']) {
+        $root = Find-DriveRoot
+        if ($root) { $s['QueueDir'] = Join-Path $root 'Crave Clipper' }
+    }
+    $s['Formats'] = @($s['Formats'])
+    return $s
+}
+function Save-Settings {
+    try { [IO.File]::WriteAllText($SettingsPath, ($script:S | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false)) } catch { Write-Log "save settings: $_" }
+}
+$script:S = Load-Settings
+
+# ---------------------------------------------------------------- helpers
+function To-Seconds($t) {
+    if ($null -eq $t) { return $null }
+    $t = ([string]$t).Trim()
+    if (-not $t) { return $null }
+    if ($t -notmatch '^\d+(:\d{1,2}){0,2}(\.\d+)?$') { return $null }
+    $parts = $t.Split(':')
+    $sec = 0.0
+    foreach ($p in $parts) { $sec = $sec * 60 + [double]::Parse($p, [Globalization.CultureInfo]::InvariantCulture) }
+    return $sec
+}
+function Format-Time([double]$s) {
+    $ts = [TimeSpan]::FromSeconds([math]::Floor($s))
+    if ($ts.TotalHours -ge 1) { return '{0}:{1:00}:{2:00}' -f [int][math]::Floor($ts.TotalHours), $ts.Minutes, $ts.Seconds }
+    return '{0}:{1:00}' -f $ts.Minutes, $ts.Seconds
+}
+function Get-VideoId([string]$url) {
+    $m = [regex]::Match($url, '(?:v=|youtu\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ''
+}
+function Clean-Name([string]$n) {
+    if (-not $n) { return '' }
+    $n = [regex]::Replace($n, '[\\/:*?"<>|%^&!\x00-\x1f]', ' ')
+    $n = [regex]::Replace($n, '\s+', ' ').Trim().TrimEnd('.')
+    if ($n.Length -gt 90) { $n = $n.Substring(0, 90).Trim() }
+    return $n
+}
+function Get-FreePath([string]$dir, [string]$base, [string]$ext) {
+    $p = Join-Path $dir ($base + $ext)
+    $i = 2
+    while ((Test-Path -LiteralPath $p) -or ($script:Reserved -contains $p)) { $p = Join-Path $dir ('{0} ({1}){2}' -f $base, $i, $ext); $i++ }
+    [void]$script:Reserved.Add($p)
+    return $p
+}
+function Q([string]$s) { return '"' + $s.Replace('%', '%%') + '"' }
+function Test-Ready {
+    foreach ($f in 'yt-dlp.exe', 'ffmpeg.exe', 'deno.exe') { if (-not (Test-Path -LiteralPath (Join-Path $BinDir $f))) { return $false } }
+    return $true
+}
+$script:Reserved = New-Object System.Collections.ArrayList
+
+$FormatInfo = @{
+    '16x9' = @{ Label = '16:9'; Suffix = '' }
+    '4x5'  = @{ Label = '4:5';  Suffix = ' 4x5';  W = 1080; H = 1350 }
+    '9x16' = @{ Label = '9:16'; Suffix = ' 9x16'; W = 1080; H = 1920 }
+}
+
+# ---------------------------------------------------------------- jobs
+$script:Jobs = New-Object System.Collections.ArrayList
+
+function Save-Jobs {
+    try {
+        $keep = @($script:Jobs | Select-Object -Last 40 | ForEach-Object { Get-JobView $_ $true })
+        [IO.File]::WriteAllText($JobsPath, (ConvertTo-Json -InputObject $keep -Depth 5), (New-Object Text.UTF8Encoding $false))
+    } catch { Write-Log "save jobs: $_" }
+}
+function Get-JobView($j, [bool]$full = $false) {
+    $v = [ordered]@{
+        id = $j.id; url = $j.url; videoId = $j.videoId; name = $j.name
+        start = $j.start; end = $j.end; startText = (Format-Time $j.start); endText = (Format-Time $j.end)
+        formats = @($j.formats); mode = $j.mode; source = $j.source
+        status = $j.status; stage = $j.stage; progress = $j.progress; error = $j.error
+        outputs = @($j.outputs); created = $j.created
+        thumb = $j.thumb; thumbOnly = [bool]$j.thumbOnly; thumbText = ''
+    }
+    if ($null -ne $j.thumb) { $v['thumbText'] = Format-Time $j.thumb }
+    if ($full) { $v['driveFile'] = $j.driveFile }
+    return $v
+}
+function Load-Jobs {
+    if (-not (Test-Path -LiteralPath $JobsPath)) { return }
+    try {
+        $arr = [IO.File]::ReadAllText($JobsPath) | ConvertFrom-Json
+        foreach ($o in @($arr)) {
+            $j = @{}
+            foreach ($p in $o.PSObject.Properties) { $j[$p.Name] = $p.Value }
+            $j['formats'] = @($j['formats']); $j['outputs'] = @($j['outputs'])
+            if ($j.status -eq 'running') { $j.status = 'queued'; $j.stage = 'Waiting'; $j.progress = 0 }
+            [void]$script:Jobs.Add($j)
+        }
+    } catch { Write-Log "load jobs: $_" }
+}
+
+function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '') {
+    $url = ([string]$d.url).Trim()
+    if ($url -notmatch '^https?://') { return @{ error = 'Paste a full video link (https://...).' } }
+    $thumbOnly = $false
+    if ($d.thumbOnly -eq $true -or [string]$d.thumbOnly -eq '1' -or [string]$d.thumbOnly -eq 'true') { $thumbOnly = $true }
+    $thumb = $null
+    if ($d.thumb -and ([string]$d.thumb).Trim()) {
+        $thumb = To-Seconds $d.thumb
+        if ($null -eq $thumb) { return @{ error = 'The thumbnail time must look like 17:45 or 1:02:05.' } }
+    }
+    if ($thumbOnly) {
+        if ($null -eq $thumb) { return @{ error = 'Pick a time for the thumbnail.' } }
+        $start = $thumb; $end = $thumb + 2
+    } else {
+        $start = To-Seconds $d.start
+        $end   = To-Seconds $d.end
+    }
+    if ($null -eq $start -or $null -eq $end) { return @{ error = 'Times must look like 17:20 or 1:02:05.' } }
+    if ($end -le $start) { return @{ error = 'The end time has to be after the start time.' } }
+    if (($end - $start) -gt 1800) { return @{ error = 'Clips can be up to 30 minutes long.' } }
+
+    $fmts = @()
+    $raw = $d.formats
+    if ($raw -is [string]) { $raw = $raw.Split(',') }
+    foreach ($f in @($raw)) { $f = ([string]$f).Trim().Replace(':', 'x'); if ($FormatInfo.ContainsKey($f) -and $fmts -notcontains $f) { $fmts += $f } }
+    if ($fmts.Count -eq 0) { $fmts = @($script:S['Formats']) }
+    $mode = [string]$d.mode
+    if ($mode -ne 'fit' -and $mode -ne 'crop') { $mode = [string]$script:S['Mode'] }
+
+    $vid = Get-VideoId $url
+    $name = Clean-Name ([string]$d.name)
+    if (-not $name) {
+        $word = 'Clip'; if ($thumbOnly) { $word = 'Thumbnail' }
+        $name = Clean-Name ('{0} {1} {2}' -f $word, $vid, ((Format-Time $start) -replace ':', '.'))
+    }
+
+    $id = '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), ([guid]::NewGuid().ToString('N').Substring(0, 4))
+    $j = @{
+        id = $id; url = $url; videoId = $vid; name = $name; start = $start; end = $end
+        formats = $fmts; mode = $mode; source = $source; driveFile = $driveFile
+        thumb = $thumb; thumbOnly = $thumbOnly
+        status = 'queued'; stage = 'Waiting'; progress = 0; error = ''; outputs = @()
+        created = (Get-Date).ToString('s')
+    }
+    [void]$script:Jobs.Add($j)
+    Save-Jobs
+    return $j
+}
+
+function Get-FrameArgs([string]$f, [string]$mode) {
+    # ffmpeg video filter arguments for a format; '' keeps the original 16:9 frame
+    if ($f -eq '16x9') { return '' }
+    $W = $FormatInfo[$f].W; $H = $FormatInfo[$f].H
+    if ($mode -eq 'crop') { return ('-vf "crop=trunc(ih*{0}/{1}/2)*2:ih,scale={0}:{1},setsar=1"' -f $W, $H) }
+    # fit: the whole frame stays in view over a blurred copy of itself, so nobody gets cut off
+    return ('-filter_complex "[0:v]split[a][b];[a]scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1},boxblur=25:2,eq=brightness=-0.08[bg];[b]scale={0}:{1}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]" -map "[v]"' -f $W, $H)
+}
+
+function Start-Clip($j) {
+    $outDir = [string]$script:S['OutDir']
+    if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
+    $inv  = [Globalization.CultureInfo]::InvariantCulture
+    $raw  = Join-Path $WorkDir ($j.id + '.raw.mp4')
+    $tsrc = Join-Path $WorkDir ($j.id + '.thumb.mp4')
+    $dur  = $j.end - $j.start
+    $hasThumb = ($null -ne $j.thumb)
+    $needClip = -not [bool]$j.thumbOnly
+    $thumbInside = $hasThumb -and $needClip -and ($j.thumb -ge $j.start) -and ($j.thumb -lt ($j.end - 0.05))
+
+    $cookie = ''
+    if ($script:S['Cookies']) { $cookie = '--cookies-from-browser ' + [string]$script:S['Cookies'] + ' ' }
+    $yt = Q (Join-Path $BinDir 'yt-dlp.exe')
+    $ff = Q (Join-Path $BinDir 'ffmpeg.exe')
+    $ytFmt = '-f "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b"'
+    $enc = '-c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart'
+
+    $script:Reserved.Clear()
+    $outs = @()
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add('@echo off')
+    [void]$lines.Add('chcp 65001 >nul')
+    [void]$lines.Add(('set "PATH={0};%PATH%"' -f $BinDir))
+
+    if ($needClip) {
+        $section = '*{0}-{1}' -f $j.start.ToString('0.###', $inv), $j.end.ToString('0.###', $inv)
+        [void]$lines.Add('echo STAGE Downloading the clip')
+        [void]$lines.Add(('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
+            $yt, (Q $BinDir), $cookie, $ytFmt, (Q $section), (Q (Join-Path $WorkDir ($j.id + '.raw.%(ext)s'))), (Q $j.url)))
+        [void]$lines.Add('if errorlevel 1 goto fail')
+        [void]$lines.Add(('if not exist {0} goto fail' -f (Q $raw)))
+    }
+
+    if ($hasThumb) {
+        $src = $raw; $ss = $j.thumb - $j.start
+        if (-not $thumbInside) {
+            # the thumbnail moment is outside the clip: fetch just those two seconds
+            $src = $tsrc; $ss = 0
+            $tsec = '*{0}-{1}' -f $j.thumb.ToString('0.###', $inv), ($j.thumb + 2).ToString('0.###', $inv)
+            [void]$lines.Add('echo STAGE Grabbing the thumbnail frame')
+            [void]$lines.Add(('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
+                $yt, (Q $BinDir), $cookie, $ytFmt, (Q $tsec), (Q (Join-Path $WorkDir ($j.id + '.thumb.%(ext)s'))), (Q $j.url)))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+            [void]$lines.Add(('if not exist {0} goto fail' -f (Q $tsrc)))
+        }
+        [void]$lines.Add('echo STAGE Saving the thumbnail')
+        foreach ($f in $j.formats) {
+            $out = Get-FreePath $outDir ($j.name + ' thumb' + $FormatInfo[$f].Suffix) '.jpg'
+            $outs += $out
+            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -ss {1} -i {2} {3} -frames:v 1 -q:v 2 {4}' -f $ff, $ss.ToString('0.###', $inv), (Q $src), (Get-FrameArgs $f $j.mode), (Q $out)))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+        }
+    }
+
+    if ($needClip) {
+        foreach ($f in $j.formats) {
+            $fi = $FormatInfo[$f]
+            $out = Get-FreePath $outDir ($j.name + $fi.Suffix) '.mp4'
+            $outs += $out
+            $fa = Get-FrameArgs $f $j.mode
+            if ($fa -like '-filter_complex*') { $fa += ' -map 0:a?' }
+            [void]$lines.Add(('echo STAGE Saving {0}' -f $fi.Label))
+            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -stats -i {1} {2} {3} {4}' -f $ff, (Q $raw), $fa, $enc, (Q $out)))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+        }
+    }
+
+    $cleanup = 'del /q {0} {1} >nul 2>nul' -f (Q $raw), (Q $tsrc)
+    [void]$lines.Add($cleanup)
+    [void]$lines.Add('echo CRAVE_OK')
+    [void]$lines.Add('exit /b 0')
+    [void]$lines.Add(':fail')
+    [void]$lines.Add($cleanup)
+    [void]$lines.Add('echo CRAVE_FAIL')
+    [void]$lines.Add('exit /b 1')
+
+    $cmdPath = Join-Path $WorkDir ($j.id + '.cmd')
+    $logFile = Join-Path $WorkDir ($j.id + '.log')
+    [IO.File]::WriteAllText($cmdPath, (($lines -join "`r`n") + "`r`n"), (New-Object Text.UTF8Encoding $false))
+    if (Test-Path -LiteralPath $logFile) { Remove-Item -LiteralPath $logFile -Force }
+
+    $j.outputs = $outs
+    $j.status = 'running'; $j.stage = 'Starting'; $j.progress = 0; $j.error = ''
+    $j['dur'] = $dur
+    $j['log'] = $logFile
+    $j['proc'] = Start-Process -FilePath $env:ComSpec -ArgumentList ('/d /s /c ""{0}" > "{1}" 2>&1"' -f $cmdPath, $logFile) -WindowStyle Hidden -PassThru
+    Save-Jobs
+}
+
+function Read-Tail([string]$path) {
+    try {
+        $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+        try {
+            if ($fs.Length -gt 12000) { [void]$fs.Seek(-12000, 'End') }
+            $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
+            return $sr.ReadToEnd()
+        } finally { $fs.Dispose() }
+    } catch { return '' }
+}
+
+function Update-Running($j) {
+    $txt = Read-Tail $j.log
+    if ($txt) {
+        $st = [regex]::Matches($txt, '(?m)^STAGE (.+?)\s*$')
+        if ($st.Count) { $j.stage = $st[$st.Count - 1].Groups[1].Value }
+        $tail = $txt
+        $at = $txt.LastIndexOf('STAGE ')
+        if ($at -ge 0) { $tail = $txt.Substring($at) }
+        $pct = $null
+        $tm = [regex]::Matches($tail, 'time=(\d+):(\d+):(\d+(?:\.\d+)?)')
+        if ($tm.Count -and $j.dur -gt 0) {
+            $g = $tm[$tm.Count - 1].Groups
+            $secs = [int]$g[1].Value * 3600 + [int]$g[2].Value * 60 + [double]::Parse($g[3].Value, [Globalization.CultureInfo]::InvariantCulture)
+            $pct = [math]::Min(99, [math]::Round(100 * $secs / $j.dur))
+        } else {
+            $dm = [regex]::Matches($tail, '\[download\]\s+([\d.]+)%')
+            if ($dm.Count) { $pct = [math]::Min(99, [math]::Round([double]::Parse($dm[$dm.Count - 1].Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture))) }
+        }
+        if ($null -ne $pct) { $j.progress = $pct }
+    }
+    if ($j.proc -and $j.proc.HasExited) {
+        $all = Read-Tail $j.log
+        $okOutputs = @($j.outputs | Where-Object { Test-Path -LiteralPath $_ })
+        if ($all -match 'CRAVE_OK' -and $okOutputs.Count -eq @($j.outputs).Count) {
+            $j.status = 'done'; $j.stage = 'Done'; $j.progress = 100
+            $script:tray.ShowBalloonTip(4000, $App, ('Clip ready: {0}' -f $j.name), [System.Windows.Forms.ToolTipIcon]::Info)
+            $script:LastDoneFile = $j.outputs[0]
+            Finish-DriveJob $j $true
+        } else {
+            $err = ''
+            $em = [regex]::Matches($all, '(?m)^.*ERROR.*$')
+            if ($em.Count) { $err = $em[$em.Count - 1].Value.Trim() }
+            if (-not $err) {
+                $ls = @($all -split "`r?`n" | Where-Object { $_.Trim() -and $_ -notmatch '^(STAGE|CRAVE_)' })
+                if ($ls.Count) { $err = $ls[$ls.Count - 1].Trim() }
+            }
+            if ($err -match 'Sign in to confirm|not a bot') { $err += '  (Fix: Settings > Use browser sign-in > Edge, then Retry.)' }
+            if (-not $err) { $err = 'Something went wrong. See the log in %APPDATA%\CraveClipper.' }
+            $j.status = 'error'; $j.stage = 'Failed'; $j.error = $err
+            Write-Log ('job {0} failed: {1}' -f $j.id, $err)
+            $script:tray.ShowBalloonTip(4000, $App, ('Clip failed: {0}' -f $j.name), [System.Windows.Forms.ToolTipIcon]::Warning)
+            Finish-DriveJob $j $false
+        }
+        $j.proc = $null
+        Save-Jobs
+    }
+}
+
+function Update-Jobs {
+    $running = $null
+    foreach ($j in $script:Jobs) { if ($j.status -eq 'running') { $running = $j; break } }
+    if ($running) {
+        if ($running.proc) { Update-Running $running } else { $running.status = 'queued' }
+        return
+    }
+    if (-not $script:Ready) { return }
+    foreach ($j in $script:Jobs) {
+        if ($j.status -eq 'queued') {
+            try { Start-Clip $j } catch { $j.status = 'error'; $j.error = "Couldn't start: $_"; Write-Log "start: $_"; Finish-DriveJob $j $false; Save-Jobs }
+            return
+        }
+    }
+}
+
+function Stop-Clip($j) {
+    if ($j.proc -and -not $j.proc.HasExited) {
+        try { Start-Process -FilePath 'taskkill.exe' -ArgumentList ('/PID {0} /T /F' -f $j.proc.Id) -WindowStyle Hidden -Wait } catch {}
+    }
+    $j.proc = $null
+}
+
+# ---------------------------------------------------------------- Google Drive queue
+# Drop a .json (or .txt) job in My Drive\Crave Clipper\Queue:
+#   {"url":"https://youtu.be/...","start":"17:20","end":"18:45","name":"Denise Richards plane search","formats":["16x9","4x5"],"mode":"fit"}
+# Finished clips go to Crave Clipper\Clips (and the usual clips folder); the job file moves to Done or Failed.
+function Get-QueueDirs {
+    $root = [string]$script:S['QueueDir']
+    if (-not $root) { return $null }
+    $parent = Split-Path -Parent $root
+    if (-not (Test-Path -LiteralPath $parent)) { return $null }
+    $dirs = @{ Root = $root; Queue = (Join-Path $root 'Queue'); Clips = (Join-Path $root 'Clips'); Done = (Join-Path $root 'Done'); Failed = (Join-Path $root 'Failed'); Working = (Join-Path $root 'Working') }
+    foreach ($k in 'Root', 'Queue', 'Clips', 'Done', 'Failed', 'Working') { if (-not (Test-Path -LiteralPath $dirs[$k])) { New-Item -ItemType Directory -Force -Path $dirs[$k] | Out-Null } }
+    return $dirs
+}
+function Move-Safe([string]$src, [string]$destDir) {
+    $name = [IO.Path]::GetFileNameWithoutExtension($src); $ext = [IO.Path]::GetExtension($src)
+    $dest = Join-Path $destDir ($name + $ext); $i = 2
+    while (Test-Path -LiteralPath $dest) { $dest = Join-Path $destDir ('{0} ({1}){2}' -f $name, $i, $ext); $i++ }
+    Move-Item -LiteralPath $src -Destination $dest -Force
+    return $dest
+}
+function Poll-Queue {
+    try {
+        $q = Get-QueueDirs
+        if (-not $q) { return }
+        $files = @(Get-ChildItem -LiteralPath $q.Queue -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.json', '.txt' -and $_.LastWriteTime -lt (Get-Date).AddSeconds(-3) })
+        foreach ($f in $files) {
+            $data = $null; $err = ''
+            try { $data = [IO.File]::ReadAllText($f.FullName).Trim([char]0xFEFF, ' ', "`r", "`n", "`t") | ConvertFrom-Json } catch { $err = "This file isn't valid JSON: $_" }
+            if ($data) {
+                $working = Move-Safe $f.FullName $q.Working
+                $r = New-ClipJob $data 'drive' $working
+                if ($r.error) { $err = $r.error; $dest = Move-Safe $working $q.Failed; [IO.File]::WriteAllText(($dest + '.error.txt'), $err) }
+                else { $script:tray.ShowBalloonTip(2500, $App, ('New clip from Drive: {0}' -f $r.name), [System.Windows.Forms.ToolTipIcon]::Info) }
+            } else {
+                $dest = Move-Safe $f.FullName $q.Failed
+                [IO.File]::WriteAllText(($dest + '.error.txt'), $err)
+            }
+        }
+    } catch { Write-Log "queue: $_" }
+}
+function Finish-DriveJob($j, [bool]$ok) {
+    if ($j.source -ne 'drive' -or -not $j.driveFile) { return }
+    try {
+        $q = Get-QueueDirs
+        if (-not $q) { return }
+        if ($ok) {
+            foreach ($o in $j.outputs) { if (Test-Path -LiteralPath $o) { Copy-Item -LiteralPath $o -Destination (Join-Path $q.Clips ([IO.Path]::GetFileName($o))) -Force } }
+            if (Test-Path -LiteralPath $j.driveFile) { [void](Move-Safe $j.driveFile $q.Done) }
+        } else {
+            if (Test-Path -LiteralPath $j.driveFile) {
+                $dest = Move-Safe $j.driveFile $q.Failed
+                [IO.File]::WriteAllText(($dest + '.error.txt'), [string]$j.error)
+            }
+        }
+        $j.driveFile = ''
+    } catch { Write-Log "drive finish: $_" }
+}
+
+# ---------------------------------------------------------------- tools: yt-dlp, FFmpeg, Deno
+$SetupScript = @'
+param([string]$Bin, [string]$Status)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+function Say([string]$m) { [IO.File]::WriteAllText($Status, $m) }
+try {
+    if (-not (Test-Path -LiteralPath $Bin)) { New-Item -ItemType Directory -Force -Path $Bin | Out-Null }
+    $tmp = Join-Path $env:TEMP ('CraveClipperSetup-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    if (-not (Test-Path -LiteralPath (Join-Path $Bin 'yt-dlp.exe'))) {
+        Say 'Downloading yt-dlp...'
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile (Join-Path $Bin 'yt-dlp.exe')
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $Bin 'deno.exe'))) {
+        Say 'Downloading Deno (yt-dlp needs it for YouTube)...'
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip' -OutFile (Join-Path $tmp 'deno.zip')
+        [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp 'deno.zip'), (Join-Path $tmp 'deno'))
+        Copy-Item -LiteralPath (Join-Path $tmp 'deno\deno.exe') -Destination (Join-Path $Bin 'deno.exe') -Force
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $Bin 'ffmpeg.exe'))) {
+        Say 'Downloading FFmpeg (about 150 MB, takes a minute)...'
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' -OutFile (Join-Path $tmp 'ffmpeg.zip')
+        Say 'Unpacking FFmpeg...'
+        [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp 'ffmpeg.zip'), (Join-Path $tmp 'ffmpeg'))
+        Get-ChildItem -LiteralPath (Join-Path $tmp 'ffmpeg') -Recurse -File | Where-Object { $_.Name -in 'ffmpeg.exe', 'ffprobe.exe' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Bin $_.Name) -Force }
+    }
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    Say 'READY'
+} catch {
+    Say ('SETUP FAILED: ' + $_.Exception.Message)
+}
+'@
+$script:Ready = Test-Ready
+$script:SetupProc = $null
+function Start-Setup {
+    if ($script:SetupProc -and -not $script:SetupProc.HasExited) { return }
+    $path = Join-Path $DataDir 'setup.ps1'
+    [IO.File]::WriteAllText($path, $SetupScript, (New-Object Text.UTF8Encoding $true))
+    [IO.File]::WriteAllText($SetupStatus, 'Getting the clipping tools ready...')
+    $script:SetupProc = Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Bin "{1}" -Status "{2}"' -f $path, $BinDir, $SetupStatus) -WindowStyle Hidden -PassThru
+}
+function Get-SetupText {
+    if ($script:Ready) { return 'READY' }
+    try { return [IO.File]::ReadAllText($SetupStatus).Trim() } catch { return 'Getting the clipping tools ready...' }
+}
+function Check-Setup {
+    if ($script:Ready) { return }
+    if (Test-Ready) {
+        $script:Ready = $true
+        $script:tray.ShowBalloonTip(3000, $App, 'Crave Clipper is ready to clip.', [System.Windows.Forms.ToolTipIcon]::Info)
+    } elseif (-not $script:SetupProc -or $script:SetupProc.HasExited) {
+        $t = Get-SetupText
+        if ($t -notlike 'SETUP FAILED*') { Start-Setup }
+    }
+}
+function Update-Tools([bool]$force = $false) {
+    # yt-dlp has to stay current: YouTube changes often break older versions
+    if (-not $script:Ready) { return }
+    foreach ($j in $script:Jobs) { if ($j.status -eq 'running') { return } }
+    $last = [datetime]::MinValue
+    try { if ($script:S['LastToolUpdate']) { $last = [datetime]::Parse([string]$script:S['LastToolUpdate']) } } catch {}
+    if (-not $force -and ((Get-Date) - $last).TotalHours -lt 20) { return }
+    try {
+        Start-Process -FilePath (Join-Path $BinDir 'yt-dlp.exe') -ArgumentList '-U' -WindowStyle Hidden | Out-Null
+        $script:S['LastToolUpdate'] = (Get-Date).ToString('s'); Save-Settings
+    } catch { Write-Log "yt-dlp -U: $_" }
+}
+
+# ---------------------------------------------------------------- the page
+$Html = @'
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crave Clipper</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+<style>
+:root{--bg:#0d0b12;--panel:#17141f;--panel2:#1f1b2a;--line:#2c2738;--text:#f3f0f8;--muted:#a39cb3;--a1:#ff4d6d;--a2:#7c3aed;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 10% -10%,#2a1640 0,transparent 60%),var(--bg);color:var(--text);font:15px/1.5 'Plus Jakarta Sans',system-ui,'Segoe UI',sans-serif;min-height:100vh}
+.wrap{max-width:1120px;margin:0 auto;padding:28px 20px 60px}
+header{display:flex;align-items:center;gap:14px;margin-bottom:22px}
+.logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,var(--a1),var(--a2));display:grid;place-items:center;box-shadow:0 6px 24px #7c3aed55}
+.logo svg{width:18px;height:18px;margin-left:3px}
+h1{font-size:22px;margin:0;font-weight:800;letter-spacing:-.02em}
+.sub{color:var(--muted);font-size:13px}
+.spacer{flex:1}
+.btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:10px;padding:9px 14px;font:600 14px inherit;font-family:inherit;cursor:pointer}
+.btn:hover{border-color:#4a4260}
+.btn.primary{border:0;background:linear-gradient(135deg,var(--a1),var(--a2));padding:12px 20px;font-size:15px;box-shadow:0 6px 20px #ff4d6d33}
+.btn.primary:disabled{opacity:.5;cursor:default}
+.btn.small{padding:6px 10px;font-size:13px}
+.grid{display:grid;grid-template-columns:1.1fr 1fr;gap:20px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px}
+label{display:block;font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:0 0 6px}
+input[type=text],select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:11px 12px;font:500 15px inherit;font-family:inherit;outline:none}
+input[type=text]:focus,select:focus{border-color:var(--a2)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+.field{margin-top:14px}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:7px 14px;cursor:pointer;font-weight:600;font-size:14px;user-select:none}
+.chip.on{border-color:transparent;background:linear-gradient(135deg,#ff4d6d33,#7c3aed44);box-shadow:inset 0 0 0 1px #a78bfa}
+.hint{color:var(--muted);font-size:12.5px;margin-top:6px}
+.preview{aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden;border:1px solid var(--line);display:grid;place-items:center;color:var(--muted)}
+.preview iframe,#player{width:100%;height:100%;border:0}
+.len{margin-top:10px;color:var(--muted);font-size:13px}
+.err{color:#fca5a5;margin-top:10px;font-size:14px;min-height:1px}
+.banner{background:#2a2112;border:1px solid #6b4f12;color:#fcd34d;border-radius:12px;padding:12px 14px;margin-bottom:18px;font-weight:600}
+.banner.bad{background:#2a1215;border-color:#7f1d1d;color:#fca5a5}
+h2{font-size:16px;margin:28px 0 12px;font-weight:800}
+.job{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px}
+.jtop{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.jname{font-weight:700;flex:1;min-width:200px}
+.pill{font-size:12px;font-weight:700;border-radius:999px;padding:3px 10px;background:var(--panel2);color:var(--muted)}
+.pill.running{color:#c4b5fd;background:#2e2350}.pill.done{color:#86efac;background:#12301f}.pill.error{color:#fca5a5;background:#3a1518}
+.jmeta{color:var(--muted);font-size:13px;margin-top:4px}
+.bar{height:6px;background:var(--bg);border-radius:6px;overflow:hidden;margin-top:10px}
+.bar>i{display:block;height:100%;background:linear-gradient(90deg,var(--a1),var(--a2));transition:width .4s}
+.jerr{color:#fca5a5;font-size:13px;margin-top:8px;word-break:break-word}
+.outs{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.empty{color:var(--muted);padding:18px;text-align:center;border:1px dashed var(--line);border-radius:14px}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:22px;width:min(560px,92vw)}
+dialog::backdrop{background:#000a}
+.check{display:flex;align-items:center;gap:8px;margin-top:14px;font-weight:600}
+.tin{display:flex;gap:8px}.tin input{flex:1;min-width:0}
+.dim{opacity:.4;pointer-events:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo"><svg viewBox="0 0 10 12"><path d="M0 0L10 6L0 12Z" fill="#fff"/></svg></div>
+    <div><h1>Crave Clipper</h1><div class="sub">Sitcom Crave's in-house clipper &middot; v{{VERSION}}</div></div>
+    <div class="spacer"></div>
+    <button class="btn" id="openFolder">Open clips folder</button>
+    <button class="btn" id="openSettings">Settings</button>
+  </header>
+
+  <div id="setup" class="banner" hidden></div>
+
+  <div class="grid">
+    <div class="card">
+      <label for="url">YouTube link</label>
+      <input type="text" id="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off">
+      <div class="row" id="clipTimes">
+        <div><label for="start">Start</label><div class="tin"><input type="text" id="start" placeholder="17:20"><button class="btn small" data-set="start" title="Use the preview's current time">Now</button></div></div>
+        <div><label for="end">End</label><div class="tin"><input type="text" id="end" placeholder="18:45"><button class="btn small" data-set="end" title="Use the preview's current time">Now</button></div></div>
+      </div>
+      <div class="field">
+        <label for="thumb">Thumbnail at <span style="text-transform:none;letter-spacing:0;font-weight:500">(optional)</span></label>
+        <div class="tin"><input type="text" id="thumb" placeholder="17:45"><button class="btn small" data-set="thumb" title="Use the preview's current time">Now</button><button class="btn small" id="thumbShow">Show frame</button></div>
+        <div class="hint">Pause the preview on the frame you want and press Now. The thumbnail can be any moment in the video, not just inside the clip. Saved as a JPG in the same formats.</div>
+        <label class="check" style="text-transform:none;letter-spacing:0;font-size:14px;color:var(--text)"><input type="checkbox" id="thumbOnly"> Thumbnail only (no video)</label>
+      </div>
+      <div class="field"><label for="name">File name</label><input type="text" id="name" placeholder="Denise Richards plane search"></div>
+      <div class="field">
+        <label>Formats</label>
+        <div class="chips" id="formats">
+          <span class="chip" data-f="16x9">16:9 original</span>
+          <span class="chip" data-f="4x5">4:5 &middot; 1080&times;1350</span>
+          <span class="chip" data-f="9x16">9:16 &middot; reel</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>4:5 and 9:16 framing</label>
+        <div class="chips" id="mode">
+          <span class="chip" data-m="fit">Fit &middot; blurred sides, nobody cut off</span>
+          <span class="chip" data-m="crop">Fill &middot; crop to the centre</span>
+        </div>
+      </div>
+      <div class="field" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+        <button class="btn primary" id="go">Clip it</button>
+        <span class="hint">Times like 17:20 or 1:02:05. Clips save to your Sitcom Crave Clips folder.</span>
+      </div>
+      <div class="err" id="err"></div>
+    </div>
+    <div class="card">
+      <label>Preview</label>
+      <div class="preview" id="preview"><div id="pvMsg">Paste a YouTube link to preview the moment</div><div id="player" hidden></div></div>
+      <div class="len" id="len"></div>
+      <div class="field"><button class="btn small" id="replay">Replay the clip</button></div>
+    </div>
+  </div>
+
+  <h2>Clips</h2>
+  <div id="jobs"></div>
+</div>
+
+<dialog id="settings">
+  <h2 style="margin-top:0">Settings</h2>
+  <div class="field"><label for="sOut">Save clips to</label><input type="text" id="sOut"></div>
+  <div class="field"><label for="sQueue">Google Drive queue folder</label><input type="text" id="sQueue">
+    <div class="hint">Claude drops clip jobs in the Queue folder inside this one. Finished clips are copied to its Clips folder.</div></div>
+  <div class="field"><label for="sCookies">Use browser sign-in</label>
+    <select id="sCookies"><option value="">Off</option><option value="edge">Edge</option><option value="firefox">Firefox</option><option value="chrome">Chrome</option><option value="brave">Brave</option></select>
+    <div class="hint">Only needed if YouTube says "Sign in to confirm you're not a bot". Edge works best on Windows.</div></div>
+  <label class="check"><input type="checkbox" id="sStartup"> Start with Windows</label>
+  <div class="field" style="display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap">
+    <button class="btn" id="updTools">Update yt-dlp now</button>
+    <span style="display:flex;gap:10px"><button class="btn" id="sCancel">Cancel</button><button class="btn primary" id="sSave">Save</button></span>
+  </div>
+</dialog>
+
+<script>
+const $ = s => document.querySelector(s);
+const H = {'Content-Type':'application/json','X-Crave':'1'};
+let state = null, fmts = new Set(), mode = 'fit', prefilled = false;
+
+function vid(u){const m=(u||'').match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/);return m?m[1]:''}
+function secs(t){t=(t||'').trim();if(!/^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(t))return null;return t.split(':').reduce((a,p)=>a*60+parseFloat(p),0)}
+function fmt(s){s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function api(path, body){const r=await fetch(path,{method:'POST',headers:H,body:JSON.stringify(body||{})});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Request failed');return j}
+
+function setChips(){
+  document.querySelectorAll('#formats .chip').forEach(c=>c.classList.toggle('on',fmts.has(c.dataset.f)));
+  document.querySelectorAll('#mode .chip').forEach(c=>c.classList.toggle('on',c.dataset.m===mode));
+}
+document.querySelectorAll('#formats .chip').forEach(c=>c.onclick=()=>{fmts.has(c.dataset.f)?fmts.delete(c.dataset.f):fmts.add(c.dataset.f);if(!fmts.size)fmts.add(c.dataset.f);setChips()});
+document.querySelectorAll('#mode .chip').forEach(c=>c.onclick=()=>{mode=c.dataset.m;setChips()});
+
+let pvTimer, player=null, playerVid='', apiReady=false, pendingLoad=null;
+window.onYouTubeIframeAPIReady=()=>{apiReady=true;if(pendingLoad){pendingLoad();pendingLoad=null}};
+(()=>{const t=document.createElement('script');t.src='https://www.youtube.com/iframe_api';document.head.appendChild(t)})();
+function loadVideo(id,s,e,play){
+  const run=()=>{
+    $('#pvMsg').hidden=true;$('#player').hidden=false;
+    const opts={videoId:id,startSeconds:s||0};if(e)opts.endSeconds=e;
+    if(!player){
+      player=new YT.Player('player',{host:'https://www.youtube-nocookie.com',videoId:id,playerVars:{rel:0,modestbranding:1,start:Math.floor(s||0),end:e?Math.ceil(e):undefined,playsinline:1},events:{onReady:()=>{if(play)player.playVideo()}}});
+    }else if(play){player.loadVideoById(opts)}else{player.cueVideoById(opts)}
+    playerVid=id;
+  };
+  if(apiReady)run();else pendingLoad=run;
+}
+function lenText(){
+  const s=secs($('#start').value), e=secs($('#end').value), t=secs($('#thumb').value), only=$('#thumbOnly').checked;
+  let txt='';
+  if(!only&&s!=null&&e!=null&&e>s)txt='Clip length: '+fmt(e-s)+'  ('+fmt(s)+' to '+fmt(e)+')';
+  if(t!=null)txt+=(txt?'  ·  ':'')+'Thumbnail at '+fmt(t);
+  $('#len').textContent=txt;
+}
+function preview(force){
+  clearTimeout(pvTimer);
+  pvTimer=setTimeout(()=>{
+    lenText();
+    const id=vid($('#url').value), s=secs($('#start').value), e=secs($('#end').value);
+    if(!id){$('#pvMsg').hidden=false;$('#player').hidden=true;return}
+    if(id!==playerVid||force)loadVideo(id,s,(e!=null&&(s==null||e>s))?e:null,force);
+  }, force?0:450);
+}
+['#url','#start','#end','#thumb'].forEach(s=>$(s).addEventListener('input',()=>preview(false)));
+$('#replay').onclick=()=>preview(true);
+document.querySelectorAll('[data-set]').forEach(b=>b.onclick=()=>{
+  if(!player||!player.getCurrentTime){$('#err').textContent='Load the preview first, then pause it on the moment you want.';return}
+  const t=player.getCurrentTime();$('#'+b.dataset.set).value=fmt(t)+(t%1>=.05?'.'+String(Math.floor(t%1*10)):'');
+  if(b.dataset.set==='thumb')player.pauseVideo();
+  $('#err').textContent='';lenText();
+});
+$('#thumbShow').onclick=()=>{const id=vid($('#url').value),t=secs($('#thumb').value);if(!id||t==null){$('#err').textContent='Add a link and a thumbnail time first.';return}loadVideo(id,t,null,false);setTimeout(()=>{try{player.seekTo(t,true);player.pauseVideo()}catch(e){}},600)};
+$('#thumbOnly').onchange=()=>{$('#clipTimes').classList.toggle('dim',$('#thumbOnly').checked);lenText()};
+
+async function submit(){
+  $('#err').textContent='';
+  const body={url:$('#url').value.trim(),start:$('#start').value.trim(),end:$('#end').value.trim(),thumb:$('#thumb').value.trim(),thumbOnly:$('#thumbOnly').checked,name:$('#name').value.trim(),formats:[...fmts],mode};
+  if(!body.url){$('#err').textContent='Paste a YouTube link first.';return}
+  if(body.thumb&&secs(body.thumb)==null){$('#err').textContent='The thumbnail time must look like 17:45 or 1:02:05.';return}
+  if(body.thumbOnly){if(!body.thumb){$('#err').textContent='Pick a time for the thumbnail.';return}}
+  else{
+    const s=secs(body.start),e=secs(body.end);
+    if(s==null||e==null){$('#err').textContent='Times must look like 17:20 or 1:02:05.';return}
+    if(e<=s){$('#err').textContent='The end time has to be after the start time.';return}
+  }
+  $('#go').disabled=true;
+  try{await api('/api/clip',body);await refresh()}catch(x){$('#err').textContent=x.message}
+  $('#go').disabled=false;
+}
+$('#go').onclick=submit;
+
+function renderJobs(){
+  const box=$('#jobs'), jobs=(state.jobs||[]).slice().reverse();
+  if(!jobs.length){box.innerHTML='<div class="empty">No clips yet. Paste a link above, or click a Crave Clipper link from Claude.</div>';return}
+  box.innerHTML=jobs.map(j=>{
+    const st=j.status, label={queued:'Waiting',running:'Clipping',done:'Done',error:'Failed'}[st]||st;
+    const outs=(j.outputs||[]).map((o,i)=>{const r=(o.match(/ (4x5|9x16)(?: \(\d+\))?\.(mp4|jpg)$/)||[,'16x9'])[1].replace('x',':');return '<button class="btn small" data-open="'+esc(j.id)+'" data-i="'+i+'">Show '+(o.endsWith('.jpg')?'thumbnail '+r:r+' video')+'</button>'}).join('');
+    return '<div class="job"><div class="jtop"><span class="jname">'+esc(j.name)+'</span><span class="pill '+st+'">'+label+'</span></div>'+
+      '<div class="jmeta">'+(j.thumbOnly?'Thumbnail only':esc(j.startText)+' to '+esc(j.endText))+(j.thumbText&&!j.thumbOnly?' &middot; thumbnail at '+esc(j.thumbText):'')+(j.thumbOnly?' at '+esc(j.thumbText):'')+' &middot; '+(j.formats||[]).map(f=>f.replace('x',':')).join(', ')+(j.source==='drive'?' &middot; from Drive':'')+(st==='running'?' &middot; '+esc(j.stage):'')+'</div>'+
+      (st==='running'?'<div class="bar"><i style="width:'+(j.progress||2)+'%"></i></div>':'')+
+      (st==='error'?'<div class="jerr">'+esc(j.error)+'</div>':'')+
+      '<div class="outs">'+(st==='done'?outs:'')+
+      (st==='error'?'<button class="btn small" data-retry="'+esc(j.id)+'">Retry</button>':'')+
+      '<button class="btn small" data-load="'+esc(j.id)+'">Edit times</button>'+
+      '<button class="btn small" data-remove="'+esc(j.id)+'">'+(st==='running'||st==='queued'?'Cancel':'Remove')+'</button></div></div>';
+  }).join('');
+}
+$('#jobs').addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;
+  try{
+    if(b.dataset.open)await api('/api/open',{id:b.dataset.open,i:+b.dataset.i});
+    if(b.dataset.retry)await api('/api/retry',{id:b.dataset.retry});
+    if(b.dataset.remove)await api('/api/remove',{id:b.dataset.remove});
+    if(b.dataset.load){const j=state.jobs.find(x=>x.id===b.dataset.load);if(j){$('#url').value=j.url;$('#start').value=j.startText;$('#end').value=j.endText;$('#name').value=j.name;$('#thumb').value=j.thumbText||'';$('#thumbOnly').checked=!!j.thumbOnly;$('#thumbOnly').onchange();fmts=new Set(j.formats);mode=j.mode;setChips();preview(false);window.scrollTo({top:0,behavior:'smooth'})}}
+    await refresh();
+  }catch(x){alert(x.message)}
+});
+
+function renderSetup(){
+  const b=$('#setup'), t=state.setup;
+  if(t==='READY'){b.hidden=true;return}
+  b.hidden=false;b.classList.toggle('bad',t.startsWith('SETUP FAILED'));
+  b.textContent=t.startsWith('SETUP FAILED')?t+'  Check your internet and restart Crave Clipper from the tray.':'First-time setup: '+t+' Clips you add now will start as soon as it finishes.';
+}
+
+async function refresh(){
+  try{
+    state=await (await fetch('/api/state',{cache:'no-store'})).json();
+    if(!prefilled){prefill();prefilled=true}
+    renderSetup();renderJobs();
+  }catch(e){}
+}
+
+function prefill(){
+  const p=new URLSearchParams(location.search);
+  fmts=new Set(state.settings.Formats||['16x9','4x5']);mode=state.settings.Mode||'fit';
+  if(p.get('url'))$('#url').value=p.get('url');
+  if(p.get('start'))$('#start').value=p.get('start');
+  if(p.get('end'))$('#end').value=p.get('end');
+  if(p.get('name'))$('#name').value=p.get('name');
+  if(p.get('thumb'))$('#thumb').value=p.get('thumb');
+  if(p.get('thumbOnly')==='1'){$('#thumbOnly').checked=true;$('#thumbOnly').onchange()}
+  if(p.get('formats'))fmts=new Set(p.get('formats').split(',').map(x=>x.trim().replace(':','x')).filter(x=>['16x9','4x5','9x16'].includes(x)));
+  if(!fmts.size)fmts=new Set(['16x9']);
+  if(p.get('mode')==='fit'||p.get('mode')==='crop')mode=p.get('mode');
+  setChips();preview(false);
+  if(p.get('go')==='1'){history.replaceState(null,'','/');submit()}
+  else if(location.search)history.replaceState(null,'','/');
+}
+
+$('#openFolder').onclick=()=>api('/api/open',{}).catch(x=>alert(x.message));
+$('#openSettings').onclick=()=>{const s=state.settings;$('#sOut').value=s.OutDir||'';$('#sQueue').value=s.QueueDir||'';$('#sCookies').value=s.Cookies||'';$('#sStartup').checked=!!s.StartWithWindows;$('#settings').showModal()};
+$('#sCancel').onclick=()=>$('#settings').close();
+$('#sSave').onclick=async()=>{try{await api('/api/settings',{OutDir:$('#sOut').value.trim(),QueueDir:$('#sQueue').value.trim(),Cookies:$('#sCookies').value,StartWithWindows:$('#sStartup').checked,Formats:[...fmts],Mode:mode});$('#settings').close();refresh()}catch(x){alert(x.message)}};
+$('#updTools').onclick=async()=>{try{await api('/api/update-tools');alert('Updating yt-dlp in the background.')}catch(x){alert(x.message)}};
+
+refresh();setInterval(refresh,1000);
+</script>
+</body>
+</html>
+'@
+
+# ---------------------------------------------------------------- web server (http://localhost:8765)
+function Send-Text($ctx, [int]$code, [string]$type, [string]$body) {
+    try {
+        $b = [Text.Encoding]::UTF8.GetBytes($body)
+        $ctx.Response.StatusCode = $code
+        $ctx.Response.ContentType = $type
+        $ctx.Response.Headers['Cache-Control'] = 'no-store'
+        $ctx.Response.ContentLength64 = $b.Length
+        $ctx.Response.OutputStream.Write($b, 0, $b.Length)
+    } catch { Write-Log "send: $_" } finally { try { $ctx.Response.OutputStream.Close() } catch {} }
+}
+function Send-Json($ctx, $obj, [int]$code = 200) { Send-Text $ctx $code 'application/json; charset=utf-8' (ConvertTo-Json -InputObject $obj -Depth 6 -Compress) }
+function Find-Job([string]$id) {
+    foreach ($j in $script:Jobs) { if ($j.id -eq $id) { return $j } }
+    return $null
+}
+
+function Handle-Request($ctx) {
+    $req = $ctx.Request
+    $path = $req.Url.AbsolutePath
+    try {
+        if ($req.HttpMethod -eq 'GET') {
+            if ($path -eq '/' -or $path -eq '/index.html') { Send-Text $ctx 200 'text/html; charset=utf-8' ($Html.Replace('{{VERSION}}', $Version)); return }
+            if ($path -eq '/api/state') {
+                $settings = [ordered]@{}; foreach ($k in $script:S.Keys) { $settings[$k] = $script:S[$k] }
+                $settings['Formats'] = @($script:S['Formats'])
+                Send-Json $ctx ([ordered]@{ version = $Version; setup = (Get-SetupText); settings = $settings; jobs = @($script:Jobs | ForEach-Object { Get-JobView $_ }) })
+                return
+            }
+            if ($path -eq '/favicon.ico') { Send-Text $ctx 204 'text/plain' ''; return }
+            Send-Text $ctx 404 'text/plain' 'Not found'; return
+        }
+        if ($req.HttpMethod -ne 'POST') { Send-Text $ctx 405 'text/plain' 'Method not allowed'; return }
+        # only the clipper page itself can make changes (other sites can't send this header without a preflight we never answer)
+        if ($req.Headers['X-Crave'] -ne '1') { Send-Json $ctx @{ error = 'Forbidden' } 403; return }
+        $sr = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
+        $bodyText = $sr.ReadToEnd()
+        $d = $null
+        if ($bodyText.Trim()) { $d = $bodyText | ConvertFrom-Json }
+
+        switch ($path) {
+            '/api/clip' {
+                $r = New-ClipJob $d 'page'
+                if ($r.error) { Send-Json $ctx @{ error = $r.error } 400 } else { Send-Json $ctx @{ ok = $true; id = $r.id } }
+            }
+            '/api/open' {
+                $f = $null
+                if ($d -and $d.id) { $j = Find-Job ([string]$d.id); if ($j) { $i = 0; if ($null -ne $d.i) { $i = [int]$d.i }; $outs = @($j.outputs); if ($i -lt $outs.Count) { $f = $outs[$i] } } }
+                if ($f -and (Test-Path -LiteralPath $f)) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"{0}"' -f $f) }
+                else {
+                    $dir = [string]$script:S['OutDir']
+                    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+                    Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $dir)
+                }
+                Send-Json $ctx @{ ok = $true }
+            }
+            '/api/retry' {
+                $j = Find-Job ([string]$d.id)
+                if ($j -and $j.status -eq 'error') { $j.status = 'queued'; $j.stage = 'Waiting'; $j.error = ''; $j.progress = 0; Save-Jobs }
+                Send-Json $ctx @{ ok = $true }
+            }
+            '/api/remove' {
+                $j = Find-Job ([string]$d.id)
+                if ($j) {
+                    if ($j.status -eq 'running') { Stop-Clip $j; $j.error = 'Cancelled'; Finish-DriveJob $j $false }
+                    elseif ($j.status -eq 'queued') { $j.error = 'Cancelled'; Finish-DriveJob $j $false }
+                    $script:Jobs.Remove($j); Save-Jobs
+                }
+                Send-Json $ctx @{ ok = $true }
+            }
+            '/api/settings' {
+                if ($d.OutDir) { $script:S['OutDir'] = [string]$d.OutDir }
+                if ($null -ne $d.QueueDir) { $script:S['QueueDir'] = [string]$d.QueueDir }
+                if ($null -ne $d.Cookies) { $script:S['Cookies'] = [string]$d.Cookies }
+                if ($d.Formats) { $script:S['Formats'] = @($d.Formats) }
+                if ($d.Mode -eq 'fit' -or $d.Mode -eq 'crop') { $script:S['Mode'] = [string]$d.Mode }
+                if ($null -ne $d.StartWithWindows) { $script:S['StartWithWindows'] = [bool]$d.StartWithWindows; Set-Startup ([bool]$d.StartWithWindows) }
+                Save-Settings
+                Send-Json $ctx @{ ok = $true }
+            }
+            '/api/update-tools' { Update-Tools $true; Send-Json $ctx @{ ok = $true } }
+            default { Send-Json $ctx @{ error = 'Not found' } 404 }
+        }
+    } catch {
+        Write-Log "request ${path}: $_"
+        Send-Json $ctx @{ error = "$_" } 500
+    }
+}
+
+$script:Listener = New-Object System.Net.HttpListener
+$script:Listener.Prefixes.Add($BaseUrl)
+$script:Ctx = $null
+try {
+    $script:Listener.Start()
+    $script:Ctx = $script:Listener.GetContextAsync()
+} catch {
+    Write-Log "listener: $_"
+}
+function Pump-Http {
+    if (-not $script:Ctx) { return }
+    $n = 0
+    while ($script:Ctx -and $script:Ctx.IsCompleted -and $n -lt 20) {
+        $n++
+        $c = $null
+        try { $c = $script:Ctx.Result } catch { Write-Log "listener result: $_" }
+        try { $script:Ctx = $script:Listener.GetContextAsync() } catch { $script:Ctx = $null; Write-Log "listener restart: $_" }
+        if ($c) { Handle-Request $c }
+    }
+}
+
+# ---------------------------------------------------------------- launcher + startup (no console window)
+function New-AppIcon {
+    $bmp = New-Object System.Drawing.Bitmap 64, 64
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear([System.Drawing.Color]::Transparent)
+    $r = 16; $gp = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $gp.AddArc(2, 2, $r * 2, $r * 2, 180, 90); $gp.AddArc(62 - $r * 2, 2, $r * 2, $r * 2, 270, 90)
+    $gp.AddArc(62 - $r * 2, 62 - $r * 2, $r * 2, $r * 2, 0, 90); $gp.AddArc(2, 62 - $r * 2, $r * 2, $r * 2, 90, 90); $gp.CloseFigure()
+    $br = New-Object System.Drawing.Drawing2D.LinearGradientBrush((New-Object System.Drawing.Rectangle 0, 0, 64, 64), [System.Drawing.Color]::FromArgb(255, 255, 77, 109), [System.Drawing.Color]::FromArgb(255, 124, 58, 237), 45)
+    $g.FillPath($br, $gp)
+    $pts = [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF 25, 18), (New-Object System.Drawing.PointF 25, 46), (New-Object System.Drawing.PointF 47, 32))
+    $g.FillPolygon([System.Drawing.Brushes]::White, $pts)
+    $g.Dispose()
+    return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+}
+$icon = New-AppIcon
+
+function Ensure-Launcher {
+    $vbs = @'
+' Crave Clipper silent launcher - starts CraveClipper.ps1 with no console window.
+Set sh = CreateObject("WScript.Shell")
+dir = CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName)
+args = ""
+For Each a In WScript.Arguments
+    args = args & " " & a
+Next
+sh.Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File """ & dir & "\CraveClipper.ps1""" & args, 0, False
+'@
+    $vbs = $vbs -replace "`r?`n", "`r`n"
+    try {
+        $cur = ''
+        if (Test-Path -LiteralPath $LauncherPath) { $cur = [IO.File]::ReadAllText($LauncherPath) }
+        if ($cur -ne $vbs) { [IO.File]::WriteAllText($LauncherPath, $vbs, [Text.Encoding]::ASCII) }
+    } catch { Write-Log "launcher: $_" }
+    try {
+        $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Crave Clipper.lnk'
+        $sh = New-Object -ComObject WScript.Shell
+        $s = $sh.CreateShortcut($lnk)
+        $s.TargetPath = Join-Path $env:WINDIR 'System32\wscript.exe'
+        $s.Arguments = '"{0}"' -f $LauncherPath
+        $s.WorkingDirectory = $AppDir
+        $ico = Join-Path $AppDir 'CraveClipper.ico'
+        try { $fs = [IO.File]::Create($ico); $icon.Save($fs); $fs.Close(); $s.IconLocation = $ico } catch {}
+        $s.Save()
+    } catch { Write-Log "shortcut: $_" }
+}
+function Set-Startup([bool]$on) {
+    try {
+        if ($on) { Set-ItemProperty -Path $RunKey -Name 'CraveClipper' -Value ('"{0}" "{1}" -Background' -f (Join-Path $env:WINDIR 'System32\wscript.exe'), $LauncherPath) }
+        else { Remove-ItemProperty -Path $RunKey -Name 'CraveClipper' -ErrorAction SilentlyContinue }
+    } catch { Write-Log "startup: $_" }
+}
+Ensure-Launcher
+if ($script:S['StartWithWindows']) { Set-Startup $true }
+
+# ---------------------------------------------------------------- tray
+$script:tray = New-Object System.Windows.Forms.NotifyIcon
+$script:tray.Icon = $icon
+$script:tray.Text = $App
+$script:tray.Visible = $true
+$script:LastDoneFile = $null
+
+function Open-Page { Start-Process $BaseUrl }
+function Open-Clips {
+    $dir = [string]$script:S['OutDir']
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $dir)
+}
+
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+[void]$menu.Items.Add('Open Crave Clipper', $null, { Open-Page })
+[void]$menu.Items.Add('Open clips folder', $null, { Open-Clips })
+[void]$menu.Items.Add('Open Drive queue folder', $null, { $q = Get-QueueDirs; if ($q) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $q.Root) } else { [void][System.Windows.Forms.MessageBox]::Show("Google Drive for desktop wasn't found. Install it, or set the folder in Settings.", $App) } })
+[void]$menu.Items.Add('Update yt-dlp now', $null, { Update-Tools $true })
+[void]$menu.Items.Add('Check for updates', $null, { Invoke-UpdateCheck $true })
+[void]$menu.Items.Add('-')
+[void]$menu.Items.Add('Exit', $null, { Exit-App })
+$script:tray.ContextMenuStrip = $menu
+$script:tray.Add_DoubleClick({ Open-Page })
+$script:tray.Add_BalloonTipClicked({
+    if ($script:LastDoneFile -and (Test-Path -LiteralPath $script:LastDoneFile)) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"{0}"' -f $script:LastDoneFile) } else { Open-Page }
+})
+
+$script:AppContext = New-Object System.Windows.Forms.ApplicationContext
+function Stop-Everything {
+    try { $timer.Stop(); $updTimer.Stop() } catch {}
+    try { $script:Listener.Stop(); $script:Listener.Close() } catch {}
+    $script:tray.Visible = $false
+    try { $mutex.ReleaseMutex(); $mutex.Dispose() } catch {}
+}
+function Exit-App {
+    foreach ($j in $script:Jobs) { if ($j.status -eq 'running') { Stop-Clip $j; $j.status = 'queued'; $j.stage = 'Waiting' } }
+    Save-Jobs
+    Stop-Everything
+    $script:AppContext.ExitThread()
+}
+
+# ---------------------------------------------------------------- self-update from GitHub
+function Invoke-UpdateCheck([bool]$manual = $false) {
+    try {
+        foreach ($j in $script:Jobs) { if ($j.status -eq 'running') { if ($manual) { $script:tray.ShowBalloonTip(3000, $App, 'Finishing a clip first. Try again in a moment.', [System.Windows.Forms.ToolTipIcon]::Info) }; return } }
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $r = Invoke-WebRequest -Uri ('{0}?t={1}' -f $UpdateUrl, [DateTime]::UtcNow.Ticks) -UseBasicParsing -TimeoutSec 20
+        $code = [string]$r.Content
+        $m = [regex]::Match($code, "(?m)^\`$Version\s*=\s*'(?<v>[\d.]+)'")
+        if (-not $m.Success) { throw 'No version found in the GitHub copy.' }
+        $remote = [version]$m.Groups['v'].Value
+        if ($remote -le [version]$Version) {
+            if ($manual) { $script:tray.ShowBalloonTip(3000, $App, "You have the latest version (v$Version).", [System.Windows.Forms.ToolTipIcon]::Info) }
+            return
+        }
+        $errs = $null
+        [void][System.Management.Automation.PSParser]::Tokenize($code, [ref]$errs)
+        if ($errs.Count -gt 0 -or $code -notmatch "\`$App\s*=\s*'Crave Clipper'") { throw 'The GitHub copy looks broken, skipped it.' }
+        $tmp = "$PSCommandPath.new"
+        [IO.File]::WriteAllText($tmp, $code, (New-Object Text.UTF8Encoding $true))
+        Copy-Item -LiteralPath $PSCommandPath -Destination "$PSCommandPath.old" -Force
+        Move-Item -LiteralPath $tmp -Destination $PSCommandPath -Force
+        Write-Log "updated $Version -> $remote"
+        $script:tray.ShowBalloonTip(3000, $App, "Updated to v$remote. Restarting...", [System.Windows.Forms.ToolTipIcon]::Info)
+        Start-Sleep -Seconds 2
+        Save-Jobs
+        Stop-Everything
+        Ensure-Launcher
+        Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"{0}" -Background' -f $LauncherPath)
+        $script:AppContext.ExitThread()
+    } catch {
+        Write-Log "update: $_"
+        if ($manual) { [void][System.Windows.Forms.MessageBox]::Show("Couldn't check for updates.`n`n$_", $App) }
+    }
+}
+
+# ---------------------------------------------------------------- main loop
+Load-Jobs
+if (-not $script:Ready) { Start-Setup }
+if (-not $script:Ctx) {
+    $script:tray.ShowBalloonTip(6000, $App, "Port $Port is busy, so the clipping page can't open. Restart the PC or close whatever is using it.", [System.Windows.Forms.ToolTipIcon]::Error)
+}
+
+$script:Tick = 0
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 250
+$timer.Add_Tick({
+    try {
+        Pump-Http
+        $script:Tick++
+        if ($script:Tick % 4 -eq 0) { Update-Jobs; Check-Setup }
+        if ($script:Tick % 20 -eq 0) { Poll-Queue }
+        if ($script:Tick % 14400 -eq 0) { Update-Tools $false }
+    } catch { Write-Log "tick: $_" }
+})
+$timer.Start()
+
+$updTimer = New-Object System.Windows.Forms.Timer
+$updTimer.Interval = 20000
+$updTimer.Add_Tick({
+    $updTimer.Interval = 6 * 3600 * 1000
+    Invoke-UpdateCheck $false
+    Update-Tools $false
+})
+$updTimer.Start()
+
+if (-not $Background) { Open-Page }
+
+try {
+    [System.Windows.Forms.Application]::Run($script:AppContext)
+} finally {
+    try { $script:tray.Visible = $false } catch {}
+    try { $mutex.ReleaseMutex() } catch {}
+}

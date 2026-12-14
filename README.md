@@ -1,0 +1,73 @@
+# Crave Clipper
+
+Sitcom Crave's in-house YouTube clipper. A tray app that opens a clipping page at
+**http://localhost:8765** and cuts clips and thumbnails on this PC with
+[yt-dlp](https://github.com/yt-dlp/yt-dlp) and FFmpeg.
+
+It runs on your PC on purpose: YouTube blocks downloads from cloud servers ("Sign in to confirm
+you're not a bot"), but allows them from a home connection.
+
+## Install
+1. Download this repo as a ZIP (Code → Download ZIP), unzip it, double-click **Install.bat**.
+   If Windows says "Windows protected your PC", click **More info → Run anyway**.
+2. It starts in the tray (pink-purple play icon), opens the page in your browser, and is in the
+   Start menu as **Crave Clipper**.
+3. The first time, it downloads yt-dlp, FFmpeg and Deno (yt-dlp needs Deno for YouTube) into
+   `%LOCALAPPDATA%\CraveClipper\bin`. That takes a few minutes; a banner on the page shows progress.
+
+## Making a clip
+- Paste a YouTube link, a start and end time (`17:20`, `1:02:05`), and a file name.
+- Pick formats: **16:9 original**, **4:5 (1080×1350)** and/or **9:16 reel**.
+- 4:5 and 9:16 framing: **Fit** keeps the whole frame over a blurred copy of itself (nobody gets
+  cut off, best for two-person podcast shots) or **Fill** crops to the centre.
+- **Now** buttons fill a time from wherever the preview is paused.
+- Clips save to `Videos\Sitcom Crave Clips` as H.264 MP4s that Instagram, X and TikTok accept.
+
+## Thumbnails
+- Type a time in **Thumbnail at**, or pause the preview on the frame you want and press **Now**.
+  **Show frame** jumps the preview to that moment so you can check it.
+- The thumbnail can be any moment in the video, not only inside the clip.
+- It saves a JPG for each chosen format (`Name thumb.jpg`, `Name thumb 4x5.jpg`…), framed the same way as the clip.
+- Tick **Thumbnail only** to grab just the image.
+
+## Links from Claude
+Claude gives you ready links like:
+
+```
+http://localhost:8765/?url=https://youtu.be/VIDEO&start=17:20&end=18:45&thumb=17:45&name=Denise%20Richards%20plane%20search&formats=16x9,4x5&mode=fit&go=1
+```
+
+Clicking one fills everything in and starts the clip (`go=1`). Without `go=1` it only fills the form.
+Other options: `thumbOnly=1`, `formats=9x16`, `mode=crop`.
+
+## Google Drive queue (clips while you're away)
+With Google Drive for desktop installed, Crave Clipper makes `My Drive\Crave Clipper` with
+`Queue`, `Working`, `Clips`, `Done` and `Failed` folders. Any `.json` (or `.txt`) file dropped in
+`Queue` becomes a clip:
+
+```json
+{"url":"https://www.youtube.com/watch?v=VIDEO","start":"17:20","end":"18:45","thumb":"17:45",
+ "name":"Denise Richards plane search","formats":["16x9","4x5"],"mode":"fit"}
+```
+
+Finished clips and thumbnails are copied to `Crave Clipper\Clips` (so they're on your phone too) and
+the job file moves to `Done`. If something goes wrong it moves to `Failed` with a `.error.txt`
+next to it saying why. The PC has to be on with Crave Clipper running.
+
+## If YouTube blocks it
+If a clip fails with "Sign in to confirm you're not a bot", open **Settings → Use browser sign-in**,
+choose **Edge** (sign in to YouTube in Edge once), Save, and press **Retry**.
+yt-dlp updates itself daily; **Update yt-dlp now** (tray menu or Settings) forces it.
+
+## Updates
+Crave Clipper updates itself from this repo: it checks 20 seconds after starting and every 6 hours.
+To ship an update, push a new `CraveClipper.ps1` with a higher `$Version`.
+
+Settings, job history and `error.log`: `%APPDATA%\CraveClipper`. Uninstall with **Uninstall.bat**
+in `%LOCALAPPDATA%\CraveClipper` (your clips are kept).
+
+## For other AIs editing this
+Everything is in `CraveClipper.ps1` (Windows PowerShell 5.1, no installs needed):
+the web page is the `$Html` here-string, the HTTP API is `Handle-Request`, the clip pipeline is
+`Start-Clip` (it writes a `.cmd` per job that runs yt-dlp then FFmpeg, logged to
+`%LOCALAPPDATA%\CraveClipper\work`), and the Drive queue is `Poll-Queue`.
