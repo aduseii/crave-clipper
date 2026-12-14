@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d0b12">
+<title>Crave Clipper</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff4d6d'/%3E%3Cstop offset='1' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M25 18v28l22-14z' fill='white'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+<style>
+:root{--bg:#0d0b12;--panel:#17141f;--panel2:#1f1b2a;--line:#2c2738;--text:#f3f0f8;--muted:#a39cb3;--a1:#ff4d6d;--a2:#7c3aed;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 10% -10%,#2a1640 0,transparent 60%),var(--bg);color:var(--text);font:15px/1.5 'Plus Jakarta Sans',system-ui,'Segoe UI',sans-serif;min-height:100vh}
+.wrap{max-width:1120px;margin:0 auto;padding:28px 20px 60px}
+header{display:flex;align-items:center;gap:14px;margin-bottom:22px}
+.logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,var(--a1),var(--a2));display:grid;place-items:center;box-shadow:0 6px 24px #7c3aed55}
+.logo svg{width:18px;height:18px;margin-left:3px}
+h1{font-size:22px;margin:0;font-weight:800;letter-spacing:-.02em}
+.sub{color:var(--muted);font-size:13px}
+.spacer{flex:1}
+.btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:10px;padding:9px 14px;font:600 14px inherit;font-family:inherit;cursor:pointer}
+.btn:hover{border-color:#4a4260}
+.btn.primary{border:0;background:linear-gradient(135deg,var(--a1),var(--a2));padding:12px 20px;font-size:15px;box-shadow:0 6px 20px #ff4d6d33}
+.btn.primary:disabled{opacity:.5;cursor:default}
+.btn.small{padding:6px 10px;font-size:13px}
+.grid{display:grid;grid-template-columns:1.1fr 1fr;gap:20px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px}
+label{display:block;font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:0 0 6px}
+input[type=text],select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:11px 12px;font:500 15px inherit;font-family:inherit;outline:none}
+input[type=text]:focus,select:focus{border-color:var(--a2)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+.field{margin-top:14px}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:7px 14px;cursor:pointer;font-weight:600;font-size:14px;user-select:none}
+.chip.on{border-color:transparent;background:linear-gradient(135deg,#ff4d6d33,#7c3aed44);box-shadow:inset 0 0 0 1px #a78bfa}
+.hint{color:var(--muted);font-size:12.5px;margin-top:6px}
+.preview{aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden;border:1px solid var(--line);display:grid;place-items:center;color:var(--muted)}
+.preview iframe,#player{width:100%;height:100%;border:0}
+.len{margin-top:10px;color:var(--muted);font-size:13px}
+.err{color:#fca5a5;margin-top:10px;font-size:14px;min-height:1px}
+.banner{background:#2a2112;border:1px solid #6b4f12;color:#fcd34d;border-radius:12px;padding:12px 14px;margin-bottom:18px;font-weight:600}
+.banner.bad{background:#2a1215;border-color:#7f1d1d;color:#fca5a5}
+h2{font-size:16px;margin:28px 0 12px;font-weight:800}
+.job{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px}
+.jtop{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.jname{font-weight:700;flex:1;min-width:200px}
+.pill{font-size:12px;font-weight:700;border-radius:999px;padding:3px 10px;background:var(--panel2);color:var(--muted)}
+.pill.running{color:#c4b5fd;background:#2e2350}.pill.done{color:#86efac;background:#12301f}.pill.error{color:#fca5a5;background:#3a1518}
+.jmeta{color:var(--muted);font-size:13px;margin-top:4px}
+.bar{height:6px;background:var(--bg);border-radius:6px;overflow:hidden;margin-top:10px}
+.bar>i{display:block;height:100%;background:linear-gradient(90deg,var(--a1),var(--a2));transition:width .4s}
+.jerr{color:#fca5a5;font-size:13px;margin-top:8px;word-break:break-word}
+.outs{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.empty{color:var(--muted);padding:18px;text-align:center;border:1px dashed var(--line);border-radius:14px}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:22px;width:min(560px,92vw)}
+dialog::backdrop{background:#000a}
+.check{display:flex;align-items:center;gap:8px;margin-top:14px;font-weight:600}
+.tin{display:flex;gap:8px}.tin input{flex:1;min-width:0}
+.dim{opacity:.4;pointer-events:none}
+
+.check{display:flex;align-items:center;gap:8px;margin-top:14px;font-weight:600}
+.tin{display:flex;gap:8px}.tin input{flex:1;min-width:0}
+.dim{opacity:.4;pointer-events:none}
+.preview iframe,#player{width:100%;height:100%;border:0}
+a.btn{text-decoration:none;display:inline-block}
+.dl{border-color:#4a3a6e}
+.thumbs{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.thumbs img{height:90px;border-radius:8px;border:1px solid var(--line);display:block}
+.pcstat{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:700;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:7px 12px;background:var(--panel)}
+.pcstat i{width:8px;height:8px;border-radius:50%;background:#6b6478}.pcstat.on i{background:var(--ok);box-shadow:0 0 8px var(--ok)}.pcstat.on{color:#bbf7d0}
+.pill.cancelled{color:#fcd34d;background:#33270e}
+#login{min-height:100vh;display:grid;place-items:center;padding:20px}
+.lcard{width:min(400px,100%)}
+.lcard h1{margin:14px 0 6px}
+input[type=password]{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:12px;font:500 16px inherit;font-family:inherit;outline:none}
+input[type=password]:focus{border-color:var(--a2)}
+@media(max-width:600px){header{flex-wrap:wrap}.wrap{padding:18px 14px 50px}.row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div id="login" hidden>
+  <form class="card lcard" id="loginForm">
+    <div class="logo"><svg viewBox="0 0 10 12" width="18" height="18" style="margin-left:3px"><path d="M0 0L10 6L0 12Z" fill="#fff"/></svg></div>
+    <h1 id="loginTitle">Log in</h1>
+    <div class="hint" id="loginHint" style="margin-bottom:14px"></div>
+    <input type="password" id="pw" autocomplete="current-password" placeholder="Password">
+    <div class="field"><button class="btn primary" id="loginBtn" style="width:100%">Log in</button></div>
+    <div class="err" id="loginErr"></div>
+  </form>
+</div>
+
+<div class="wrap" id="app" hidden>
+  <header>
+    <div class="logo"><svg viewBox="0 0 10 12"><path d="M0 0L10 6L0 12Z" fill="#fff"/></svg></div>
+    <div><h1>Crave Clipper</h1><div class="sub">Sitcom Crave's in-house clipper</div></div>
+    <div class="spacer"></div>
+    <span class="pcstat" id="pc"><i></i>Checking PC</span>
+    <button class="btn" id="openSettings">Settings</button>
+  </header>
+
+  <div id="pcBanner" class="banner" hidden></div>
+
+  <div class="grid">
+    <div class="card">
+      <label for="url">YouTube link</label>
+      <input type="text" id="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" inputmode="url">
+      <div class="row" id="clipTimes">
+        <div><label for="start">Start</label><div class="tin"><input type="text" id="start" placeholder="17:20" inputmode="decimal"><button class="btn small" data-set="start" title="Use the preview's current time">Now</button></div></div>
+        <div><label for="end">End</label><div class="tin"><input type="text" id="end" placeholder="18:45" inputmode="decimal"><button class="btn small" data-set="end" title="Use the preview's current time">Now</button></div></div>
+      </div>
+      <div class="field">
+        <label for="thumb">Thumbnail at <span style="text-transform:none;letter-spacing:0;font-weight:500">(optional)</span></label>
+        <div class="tin"><input type="text" id="thumb" placeholder="17:45" inputmode="decimal"><button class="btn small" data-set="thumb" title="Use the preview's current time">Now</button><button class="btn small" id="thumbShow">Show frame</button></div>
+        <div class="hint">Pause the preview on the frame you want and press Now. It can be any moment in the video, not just inside the clip. Saved as a JPG in the same formats.</div>
+        <label class="check" style="text-transform:none;letter-spacing:0;font-size:14px;color:var(--text)"><input type="checkbox" id="thumbOnly"> Thumbnail only (no video)</label>
+      </div>
+      <div class="field"><label for="name">File name</label><input type="text" id="name" placeholder="Denise Richards plane search"></div>
+      <div class="field">
+        <label>Formats</label>
+        <div class="chips" id="formats">
+          <span class="chip" data-f="16x9">16:9 original</span>
+          <span class="chip" data-f="4x5">4:5 &middot; 1080&times;1350</span>
+          <span class="chip" data-f="9x16">9:16 &middot; reel</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>4:5 and 9:16 framing</label>
+        <div class="chips" id="mode">
+          <span class="chip" data-m="fit">Fit &middot; blurred sides, nobody cut off</span>
+          <span class="chip" data-m="crop">Fill &middot; crop to the centre</span>
+        </div>
+      </div>
+      <div class="field" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+        <button class="btn primary" id="go">Clip it</button>
+        <span class="hint">Your PC cuts it and it shows up below with download buttons.</span>
+      </div>
+      <div class="err" id="err"></div>
+    </div>
+    <div class="card">
+      <label>Preview</label>
+      <div class="preview" id="preview"><div id="pvMsg">Paste a YouTube link to preview the moment</div><div id="player" hidden></div></div>
+      <div class="len" id="len"></div>
+      <div class="field"><button class="btn small" id="replay">Replay the clip</button></div>
+    </div>
+  </div>
+
+  <h2 id="jobsTitle">Clips</h2>
+  <div class="hint" style="margin:-6px 0 12px">Clips are kept here for 7 days. Your PC also keeps a copy in Videos\Sitcom Crave Clips.</div>
+  <div id="jobs"></div>
+</div>
+
+<dialog id="settings">
+  <h2 style="margin-top:0">Settings</h2>
+  <label>Connect your PC</label>
+  <div class="hint" style="margin-bottom:10px">On the PC that does the clipping, with Crave Clipper installed and running, open this page and click the button. It links the PC to this web app.</div>
+  <a class="btn primary" id="connectLink" href="#" target="_blank" rel="noopener">Connect this PC</a>
+  <div class="field" style="display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap;margin-top:24px">
+    <button class="btn" id="logout">Log out</button>
+    <button class="btn" id="sClose">Close</button>
+  </div>
+</dialog>
+<script src="/app.js"></script>
+</body>
+</html>

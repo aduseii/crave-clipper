@@ -1,5 +1,7 @@
 ﻿#Requires -Version 5.1
 # Crave Clipper - Sitcom Crave's in-house YouTube clipper.
+# The web app (web/ folder, on Vercel) is the main way to use it: this PC app is its worker. It polls
+# the web app for jobs, cuts them here (YouTube blocks cloud servers) and uploads the results.
 # A tray app that serves a clipping page at http://localhost:8765 and cuts clips on this PC
 # with yt-dlp + FFmpeg (+ Deno, which yt-dlp needs for YouTube). Clips also come in through a
 # Google Drive queue folder (My Drive\Crave Clipper\Queue) so Claude can send jobs from any chat.
@@ -7,7 +9,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.0.0'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.1.0'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -32,6 +34,7 @@ function Write-Log([string]$m) {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.Net.Http
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---------------------------------------------------------------- single instance
@@ -65,6 +68,8 @@ $Defaults = [ordered]@{
     Mode             = 'fit'
     StartWithWindows = $true
     LastToolUpdate   = ''
+    Server           = ''
+    WorkerKey        = ''
 }
 
 function Load-Settings {
@@ -155,7 +160,7 @@ function Get-JobView($j, [bool]$full = $false) {
         thumb = $j.thumb; thumbOnly = [bool]$j.thumbOnly; thumbText = ''
     }
     if ($null -ne $j.thumb) { $v['thumbText'] = Format-Time $j.thumb }
-    if ($full) { $v['driveFile'] = $j.driveFile }
+    if ($full) { $v['driveFile'] = $j.driveFile; $v['remoteId'] = $j.remoteId }
     return $v
 }
 function Load-Jobs {
@@ -172,7 +177,7 @@ function Load-Jobs {
     } catch { Write-Log "load jobs: $_" }
 }
 
-function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '') {
+function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '', [string]$remoteId = '') {
     $url = ([string]$d.url).Trim()
     if ($url -notmatch '^https?://') { return @{ error = 'Paste a full video link (https://...).' } }
     $thumbOnly = $false
@@ -212,7 +217,7 @@ function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '') {
     $j = @{
         id = $id; url = $url; videoId = $vid; name = $name; start = $start; end = $end
         formats = $fmts; mode = $mode; source = $source; driveFile = $driveFile
-        thumb = $thumb; thumbOnly = $thumbOnly
+        thumb = $thumb; thumbOnly = $thumbOnly; remoteId = $remoteId
         status = 'queued'; stage = 'Waiting'; progress = 0; error = ''; outputs = @()
         created = (Get-Date).ToString('s')
     }
@@ -298,6 +303,15 @@ function Start-Clip($j) {
         }
     }
 
+    if ($j.remoteId -and (Test-Remote)) {
+        [void]$lines.Add(('set "CC_KEY={0}"' -f ([string]$script:S['WorkerKey'] -replace '[^A-Za-z0-9]', '')))
+        [void]$lines.Add('set "DENO_NO_UPDATE_CHECK=1"')
+        [void]$lines.Add('set "NO_COLOR=1"')
+        [void]$lines.Add('echo STAGE Uploading to the web app')
+        $files = ($outs | ForEach-Object { Q $_ }) -join ' '
+        [void]$lines.Add(('{0} run -A --no-prompt {1} {2} {3} {4}' -f (Q (Join-Path $BinDir 'deno.exe')), (Q $UploadScriptPath), (Q ([string]$script:S['Server']).TrimEnd('/')), (Q $j.remoteId), $files))
+        [void]$lines.Add('if errorlevel 1 goto fail')
+    }
     $cleanup = 'del /q {0} {1} >nul 2>nul' -f (Q $raw), (Q $tsrc)
     [void]$lines.Add($cleanup)
     [void]$lines.Add('echo CRAVE_OK')
@@ -332,6 +346,12 @@ function Read-Tail([string]$path) {
 }
 
 function Update-Running($j) {
+    if ($j.cancelRequested) {
+        Stop-Clip $j
+        $j.status = 'error'; $j.stage = 'Cancelled'; $j.error = 'Cancelled in the web app'
+        Save-Jobs
+        return
+    }
     $txt = Read-Tail $j.log
     if ($txt) {
         $st = [regex]::Matches($txt, '(?m)^STAGE (.+?)\s*$')
@@ -351,6 +371,7 @@ function Update-Running($j) {
         }
         if ($null -ne $pct) { $j.progress = $pct }
     }
+    Send-RemoteStatus $j $false
     if ($j.proc -and $j.proc.HasExited) {
         $all = Read-Tail $j.log
         $okOutputs = @($j.outputs | Where-Object { Test-Path -LiteralPath $_ })
@@ -373,6 +394,7 @@ function Update-Running($j) {
             Write-Log ('job {0} failed: {1}' -f $j.id, $err)
             $script:tray.ShowBalloonTip(4000, $App, ('Clip failed: {0}' -f $j.name), [System.Windows.Forms.ToolTipIcon]::Warning)
             Finish-DriveJob $j $false
+            Send-RemoteStatus $j $true
         }
         $j.proc = $null
         Save-Jobs
@@ -389,7 +411,7 @@ function Update-Jobs {
     if (-not $script:Ready) { return }
     foreach ($j in $script:Jobs) {
         if ($j.status -eq 'queued') {
-            try { Start-Clip $j } catch { $j.status = 'error'; $j.error = "Couldn't start: $_"; Write-Log "start: $_"; Finish-DriveJob $j $false; Save-Jobs }
+            try { Start-Clip $j } catch { $j.status = 'error'; $j.error = "Couldn't start: $_"; Write-Log "start: $_"; Finish-DriveJob $j $false; Send-RemoteStatus $j $true; Save-Jobs }
             return
         }
     }
@@ -458,6 +480,112 @@ function Finish-DriveJob($j, [bool]$ok) {
         }
         $j.driveFile = ''
     } catch { Write-Log "drive finish: $_" }
+}
+
+# ---------------------------------------------------------------- web app worker
+# Polls <Server>/api/worker-next for jobs, reports progress to /api/worker-status, and the job's
+# .cmd uploads finished files with upload.ts (Deno + @vercel/blob) which also calls /api/worker-done.
+$UploadScriptPath = Join-Path $BinDir 'upload.ts'
+$UploadScript = @'
+// Crave Clipper uploader: sends finished clips to the web app's Vercel Blob store.
+// deno run -A upload.ts <server> <jobId> <file>...   (worker key in CC_KEY)
+import { put } from "npm:@vercel/blob@^1.1.1/client";
+const [server, jobId, ...files] = Deno.args;
+const key = Deno.env.get("CC_KEY") ?? "";
+const H = { "content-type": "application/json", "x-worker-key": key };
+const outputs = [];
+for (const f of files) {
+  const name = f.split(/[\\/]/).pop() ?? "clip";
+  const data = await Deno.readFile(f);
+  const r = await fetch(`${server}/api/worker-token`, { method: "POST", headers: H, body: JSON.stringify({ id: jobId, name, size: data.length }) });
+  if (!r.ok) throw new Error(`ERROR getting upload permission: ${r.status} ${await r.text()}`);
+  const { token, pathname } = await r.json();
+  console.log(`STAGE Uploading ${name}`);
+  const blob = await put(pathname, new Blob([data]), {
+    access: "public", token,
+    contentType: /\.jpe?g$/i.test(name) ? "image/jpeg" : "video/mp4",
+    multipart: data.length > 20_000_000,
+  });
+  outputs.push({ name, url: blob.url, downloadUrl: blob.downloadUrl, size: data.length });
+}
+const d = await fetch(`${server}/api/worker-done`, { method: "POST", headers: H, body: JSON.stringify({ id: jobId, outputs }) });
+if (!d.ok) throw new Error(`ERROR finishing the upload: ${d.status} ${await d.text()}`);
+console.log("UPLOAD_OK");
+'@
+try {
+    $cur = ''
+    if (Test-Path -LiteralPath $UploadScriptPath) { $cur = [IO.File]::ReadAllText($UploadScriptPath) }
+    if ($cur -ne $UploadScript) { [IO.File]::WriteAllText($UploadScriptPath, $UploadScript, (New-Object Text.UTF8Encoding $false)) }
+} catch { Write-Log "upload script: $_" }
+
+$script:Http = New-Object System.Net.Http.HttpClient
+$script:Http.Timeout = [TimeSpan]::FromSeconds(30)
+$script:PollTask = $null
+$script:NextPoll = Get-Date
+$script:LastRemoteJob = [datetime]::MinValue
+$script:RemoteState = 'Not connected'
+
+function Test-Remote { return [bool]($script:S['Server'] -and $script:S['WorkerKey']) }
+function Send-Remote([string]$path, $bodyObj) {
+    $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, (([string]$script:S['Server']).TrimEnd('/') + $path))
+    [void]$req.Headers.TryAddWithoutValidation('x-worker-key', [string]$script:S['WorkerKey'])
+    $json = '{}'
+    if ($null -ne $bodyObj) { $json = ConvertTo-Json -InputObject $bodyObj -Depth 6 -Compress }
+    $req.Content = New-Object System.Net.Http.StringContent($json, [Text.Encoding]::UTF8, 'application/json')
+    return $script:Http.SendAsync($req)
+}
+function Poll-Remote {
+    if (-not (Test-Remote)) { $script:RemoteState = 'Not connected'; return }
+    if ($script:PollTask) {
+        if (-not $script:PollTask.IsCompleted) { return }
+        try {
+            $resp = $script:PollTask.Result
+            $code = [int]$resp.StatusCode
+            $txt = $resp.Content.ReadAsStringAsync().Result
+            if ($code -eq 200) {
+                $script:RemoteState = 'Connected'
+                $d = $txt | ConvertFrom-Json
+                if ($d.job) {
+                    $script:LastRemoteJob = Get-Date
+                    $r = New-ClipJob $d.job 'web' '' ([string]$d.job.id)
+                    if ($r.error) {
+                        $tmp = @{ remoteId = [string]$d.job.id; status = 'error'; stage = 'Failed'; progress = 0; error = $r.error }
+                        Send-RemoteStatus $tmp $true
+                    } else {
+                        $script:tray.ShowBalloonTip(2500, $App, ('New clip from the web app: {0}' -f $r.name), [System.Windows.Forms.ToolTipIcon]::Info)
+                        Send-RemoteStatus $r $true
+                    }
+                }
+            } elseif ($code -eq 401) { $script:RemoteState = 'Wrong key: reconnect from the web app Settings' }
+            else { $script:RemoteState = "Web app error ($code)"; Write-Log "poll ${code}: $txt" }
+        } catch {
+            $script:RemoteState = 'Offline'
+        }
+        $script:PollTask = $null
+        $gap = 15
+        if (((Get-Date) - $script:LastRemoteJob).TotalMinutes -lt 10) { $gap = 5 }
+        $script:NextPoll = (Get-Date).AddSeconds($gap)
+        return
+    }
+    if ((Get-Date) -lt $script:NextPoll) { return }
+    $busy = $false
+    foreach ($j in $script:Jobs) { if ($j.status -eq 'running') { $busy = $true } }
+    try { $script:PollTask = Send-Remote '/api/worker-next' @{ version = $Version; ready = [bool]$script:Ready; busy = $busy } } catch { Write-Log "poll: $_"; $script:NextPoll = (Get-Date).AddSeconds(30) }
+}
+function Send-RemoteStatus($j, [bool]$force) {
+    if (-not $j.remoteId -or -not (Test-Remote)) { return }
+    if ($j.statusTask -and $j.statusTask.IsCompleted) {
+        try { $t = $j.statusTask.Result.Content.ReadAsStringAsync().Result; if ($t -match '"cancel"\s*:\s*true') { $j['cancelRequested'] = $true } } catch {}
+        $j['statusTask'] = $null
+    }
+    if (-not $force) {
+        if ($j.statusTask) { return }
+        if ($j.lastSent -and ((Get-Date) - $j.lastSent).TotalSeconds -lt 3) { return }
+    }
+    $st = [string]$j.status
+    if ($st -eq 'done') { return }   # the uploader reports success itself, after the files are online
+    $j['lastSent'] = Get-Date
+    try { $j['statusTask'] = Send-Remote '/api/worker-status' @{ id = $j.remoteId; status = $st; stage = [string]$j.stage; progress = [int]$j.progress; error = [string]$j.error } } catch { Write-Log "status: $_" }
 }
 
 # ---------------------------------------------------------------- tools: yt-dlp, FFmpeg, Deno
@@ -600,6 +728,8 @@ dialog::backdrop{background:#000a}
     <div class="logo"><svg viewBox="0 0 10 12"><path d="M0 0L10 6L0 12Z" fill="#fff"/></svg></div>
     <div><h1>Crave Clipper</h1><div class="sub">Sitcom Crave's in-house clipper &middot; v{{VERSION}}</div></div>
     <div class="spacer"></div>
+    <span class="hint" id="remote" style="margin-right:6px"></span>
+    <a class="btn" id="webLink" href="#" target="_blank" rel="noopener" hidden>Web app</a>
     <button class="btn" id="openFolder">Open clips folder</button>
     <button class="btn" id="openSettings">Settings</button>
   </header>
@@ -752,7 +882,7 @@ function renderJobs(){
     const st=j.status, label={queued:'Waiting',running:'Clipping',done:'Done',error:'Failed'}[st]||st;
     const outs=(j.outputs||[]).map((o,i)=>{const r=(o.match(/ (4x5|9x16)(?: \(\d+\))?\.(mp4|jpg)$/)||[,'16x9'])[1].replace('x',':');return '<button class="btn small" data-open="'+esc(j.id)+'" data-i="'+i+'">Show '+(o.endsWith('.jpg')?'thumbnail '+r:r+' video')+'</button>'}).join('');
     return '<div class="job"><div class="jtop"><span class="jname">'+esc(j.name)+'</span><span class="pill '+st+'">'+label+'</span></div>'+
-      '<div class="jmeta">'+(j.thumbOnly?'Thumbnail only':esc(j.startText)+' to '+esc(j.endText))+(j.thumbText&&!j.thumbOnly?' &middot; thumbnail at '+esc(j.thumbText):'')+(j.thumbOnly?' at '+esc(j.thumbText):'')+' &middot; '+(j.formats||[]).map(f=>f.replace('x',':')).join(', ')+(j.source==='drive'?' &middot; from Drive':'')+(st==='running'?' &middot; '+esc(j.stage):'')+'</div>'+
+      '<div class="jmeta">'+(j.thumbOnly?'Thumbnail only':esc(j.startText)+' to '+esc(j.endText))+(j.thumbText&&!j.thumbOnly?' &middot; thumbnail at '+esc(j.thumbText):'')+(j.thumbOnly?' at '+esc(j.thumbText):'')+' &middot; '+(j.formats||[]).map(f=>f.replace('x',':')).join(', ')+(j.source==='drive'?' &middot; from Drive':j.source==='web'?' &middot; from the web app':'')+(st==='running'?' &middot; '+esc(j.stage):'')+'</div>'+
       (st==='running'?'<div class="bar"><i style="width:'+(j.progress||2)+'%"></i></div>':'')+
       (st==='error'?'<div class="jerr">'+esc(j.error)+'</div>':'')+
       '<div class="outs">'+(st==='done'?outs:'')+
@@ -784,11 +914,18 @@ async function refresh(){
     state=await (await fetch('/api/state',{cache:'no-store'})).json();
     if(!prefilled){prefill();prefilled=true}
     renderSetup();renderJobs();
+    const srv=state.settings.Server;$('#webLink').hidden=!srv;if(srv)$('#webLink').href=srv;
+    $('#remote').textContent=srv?'Web app: '+state.remote:'Not linked to the web app';
   }catch(e){}
 }
 
 function prefill(){
   const p=new URLSearchParams(location.search);
+  if(p.get('connect')==='1'){
+    history.replaceState(null,'','/');
+    if(confirm('Link this PC to the Crave Clipper web app at '+p.get('server')+'?\n\nClips you start in the web app will be cut on this PC.'))
+      api('/api/connect',{server:p.get('server'),key:p.get('key')}).then(()=>alert('Linked. This PC will now pick up clips from the web app.')).catch(x=>alert(x.message));
+  }
   fmts=new Set(state.settings.Formats||['16x9','4x5']);mode=state.settings.Mode||'fit';
   if(p.get('url'))$('#url').value=p.get('url');
   if(p.get('start'))$('#start').value=p.get('start');
@@ -842,7 +979,8 @@ function Handle-Request($ctx) {
             if ($path -eq '/api/state') {
                 $settings = [ordered]@{}; foreach ($k in $script:S.Keys) { $settings[$k] = $script:S[$k] }
                 $settings['Formats'] = @($script:S['Formats'])
-                Send-Json $ctx ([ordered]@{ version = $Version; setup = (Get-SetupText); settings = $settings; jobs = @($script:Jobs | ForEach-Object { Get-JobView $_ }) })
+                $settings.Remove('WorkerKey')
+                Send-Json $ctx ([ordered]@{ version = $Version; setup = (Get-SetupText); settings = $settings; remote = $script:RemoteState; jobs = @($script:Jobs | ForEach-Object { Get-JobView $_ }) })
                 return
             }
             if ($path -eq '/favicon.ico') { Send-Text $ctx 204 'text/plain' ''; return }
@@ -897,6 +1035,20 @@ function Handle-Request($ctx) {
                 Send-Json $ctx @{ ok = $true }
             }
             '/api/update-tools' { Update-Tools $true; Send-Json $ctx @{ ok = $true } }
+            '/api/connect' {
+                $srv = ([string]$d.server).Trim().TrimEnd('/')
+                $key = ([string]$d.key).Trim()
+                if ($srv -notmatch '^https://[A-Za-z0-9.-]+$' -or $key -notmatch '^[A-Za-z0-9]{16,}$') { Send-Json $ctx @{ error = 'That connect link looks wrong. Open it again from the web app Settings.' } 400; break }
+                $script:S['Server'] = $srv; $script:S['WorkerKey'] = $key
+                Save-Settings
+                $script:RemoteState = 'Connecting...'; $script:NextPoll = Get-Date
+                Send-Json $ctx @{ ok = $true }
+            }
+            '/api/disconnect' {
+                $script:S['Server'] = ''; $script:S['WorkerKey'] = ''
+                Save-Settings
+                Send-Json $ctx @{ ok = $true }
+            }
             default { Send-Json $ctx @{ error = 'Not found' } 404 }
         }
     } catch {
@@ -997,7 +1149,8 @@ function Open-Clips {
 }
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-[void]$menu.Items.Add('Open Crave Clipper', $null, { Open-Page })
+[void]$menu.Items.Add('Open the web app', $null, { if ($script:S['Server']) { Start-Process ([string]$script:S['Server']) } else { Open-Page } })
+[void]$menu.Items.Add('Open this PC''s clipper page', $null, { Open-Page })
 [void]$menu.Items.Add('Open clips folder', $null, { Open-Clips })
 [void]$menu.Items.Add('Open Drive queue folder', $null, { $q = Get-QueueDirs; if ($q) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $q.Root) } else { [void][System.Windows.Forms.MessageBox]::Show("Google Drive for desktop wasn't found. Install it, or set the folder in Settings.", $App) } })
 [void]$menu.Items.Add('Update yt-dlp now', $null, { Update-Tools $true })
@@ -1072,6 +1225,7 @@ $timer.Interval = 250
 $timer.Add_Tick({
     try {
         Pump-Http
+        Poll-Remote
         $script:Tick++
         if ($script:Tick % 4 -eq 0) { Update-Jobs; Check-Setup }
         if ($script:Tick % 20 -eq 0) { Poll-Queue }

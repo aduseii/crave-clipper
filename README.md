@@ -1,13 +1,30 @@
 # Crave Clipper
 
-Sitcom Crave's in-house YouTube clipper. A tray app that opens a clipping page at
-**http://localhost:8765** and cuts clips and thumbnails on this PC with
-[yt-dlp](https://github.com/yt-dlp/yt-dlp) and FFmpeg.
+Sitcom Crave's in-house YouTube clipper, in two parts:
 
-It runs on your PC on purpose: YouTube blocks downloads from cloud servers ("Sign in to confirm
-you're not a bot"), but allows them from a home connection.
+- **The web app** (`web/`, hosted on Vercel): open it on any device, paste a link, preview it,
+  set the clip and thumbnail times, press Clip. Finished clips appear with download buttons
+  and are kept for 7 days.
+- **The PC app** (`CraveClipper.ps1`): runs in the Windows tray and does the actual downloading and
+  cutting with [yt-dlp](https://github.com/yt-dlp/yt-dlp) and FFmpeg, then uploads the results to the
+  web app. YouTube blocks downloads from cloud servers ("Sign in to confirm you're not a bot") but
+  allows them from a home connection, so this part has to run at home.
 
-## Install
+## Web app setup (once)
+1. Vercel → **Add New → Project** → import `aduseii/crave-clipper` → **Root Directory: `web`** → Deploy.
+2. In the project: **Storage → Create → Blob** (connect it), and **Storage → Upstash for Redis**
+   (free plan, connect it). Then **Deployments → Redeploy**.
+3. Open the site, set a password, then **Settings → Connect this PC** on the PC running Crave Clipper.
+
+How it works: jobs and progress live in Redis (`cc:job:<id>`, queue `cc:queue`); the PC polls
+`/api/worker-next` with its worker key, reports to `/api/worker-status`, gets a one-time Blob upload
+token from `/api/worker-token`, uploads with Deno (`upload.ts`), then calls `/api/worker-done`.
+A daily cron (`/api/cleanup`) deletes clips older than 7 days. All API code is in `web/api/[action].js`,
+the page is `web/index.html` + `web/app.js`.
+
+The PC app also has its own local page at **http://localhost:8765** that works without the web app.
+
+## Install the PC app
 1. Download this repo as a ZIP (Code → Download ZIP), unzip it, double-click **Install.bat**.
    If Windows says "Windows protected your PC", click **More info → Run anyway**.
 2. It starts in the tray (pink-purple play icon), opens the page in your browser, and is in the

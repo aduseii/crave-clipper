@@ -1,0 +1,9 @@
+{
+  "name": "crave-clipper-web",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@vercel/blob": "^1.1.1"
+  }
+}
