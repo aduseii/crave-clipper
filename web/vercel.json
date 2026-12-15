@@ -1,6 +1,0 @@
-{
-  "crons": [{ "path": "/api/cleanup", "schedule": "0 4 * * *" }],
-  "headers": [
-    { "source": "/(.*)", "headers": [{ "key": "X-Frame-Options", "value": "DENY" }, { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }] }
-  ]
-}

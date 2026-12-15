@@ -2,25 +2,28 @@
 
 Sitcom Crave's in-house YouTube clipper, in two parts:
 
-- **The web app** (`web/`, hosted on Vercel): open it on any device, paste a link, preview it,
-  set the clip and thumbnail times, press Clip. Finished clips appear with download buttons
-  and are kept for 7 days.
+- **The web app** (`docs/`, on GitHub Pages: https://aduseii.github.io/crave-clipper/): open it on any
+  device, paste a link, preview it, set the clip and thumbnail times, press Clip. It is a plain static
+  page with no server: it talks straight to an Upstash Redis database.
 - **The PC app** (`CraveClipper.ps1`): runs in the Windows tray and does the actual downloading and
-  cutting with [yt-dlp](https://github.com/yt-dlp/yt-dlp) and FFmpeg, then uploads the results to the
-  web app. YouTube blocks downloads from cloud servers ("Sign in to confirm you're not a bot") but
-  allows them from a home connection, so this part has to run at home.
+  cutting with [yt-dlp](https://github.com/yt-dlp/yt-dlp) and FFmpeg. YouTube blocks downloads from
+  cloud servers ("Sign in to confirm you're not a bot") but allows them from a home connection, so
+  this part has to run at home. Finished clips go to `Videos\Sitcom Crave Clips` and, when Google
+  Drive for desktop is installed, to `My Drive\Crave Clipper\Clips` (so they reach the phone).
 
 ## Web app setup (once)
-1. Vercel → **Add New → Project** → import `aduseii/crave-clipper` → **Root Directory: `web`** → Deploy.
-2. In the project: **Storage → Create → Blob** (connect it), and **Storage → Upstash for Redis**
-   (free plan, connect it). Then **Deployments → Redeploy**.
-3. Open the site, set a password, then **Settings → Connect this PC** on the PC running Crave Clipper.
+1. Open https://aduseii.github.io/crave-clipper/ and paste the Upstash database's
+   `UPSTASH_REDIS_REST_TOKEN`. It is kept in that browser only (localStorage) and works as the password.
+2. On the PC running Crave Clipper 1.2.0+, open the web app, then **Settings → Connect this PC**.
 
-How it works: jobs and progress live in Redis (`cc:job:<id>`, queue `cc:queue`); the PC polls
-`/api/worker-next` with its worker key, reports to `/api/worker-status`, gets a one-time Blob upload
-token from `/api/worker-token`, uploads with Deno (`upload.ts`), then calls `/api/worker-done`.
-A daily cron (`/api/cleanup`) deletes clips older than 7 days. All API code is in `web/api/[action].js`,
-the page is `web/index.html` + `web/app.js`.
+How it works: the database URL is set at the top of `docs/app.js` (`DB_URL`). Keys, shared by
+`docs/app.js` and `CraveClipper.ps1`: `cc:job:<id>` (job JSON, 8-day expiry), `cc:jobs` (list of ids,
+newest first), `cc:queue` (ids waiting for the PC), `cc:worker` (PC heartbeat). The page adds jobs with
+SET + LPUSH + RPUSH. The PC (`Poll-Remote`) runs a Lua script that writes its heartbeat and LPOPs the
+next job, and reports progress with a Lua script that merges fields into the job (`$LuaPatch`; it
+answers `cancel` if the page cancelled it). When done it copies the files to Drive and sends the file
+list plus a small base64 preview picture. Anyone (or any AI) with the token can also add a job
+directly with the same three Redis commands.
 
 The PC app also has its own local page at **http://localhost:8765** that works without the web app.
 

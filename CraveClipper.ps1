@@ -1,7 +1,9 @@
 ﻿#Requires -Version 5.1
 # Crave Clipper - Sitcom Crave's in-house YouTube clipper.
-# The web app (web/ folder, on Vercel) is the main way to use it: this PC app is its worker. It polls
-# the web app for jobs, cuts them here (YouTube blocks cloud servers) and uploads the results.
+# The web app (docs/ folder, on GitHub Pages: https://aduseii.github.io/crave-clipper/) is the main way
+# to use it, and this PC app is its worker. Both talk to the same Upstash Redis database: the PC takes
+# jobs from it, cuts them here (YouTube blocks cloud servers), saves them to Google Drive
+# (My Drive\Crave Clipper\Clips) and writes the result back.
 # A tray app that serves a clipping page at http://localhost:8765 and cuts clips on this PC
 # with yt-dlp + FFmpeg (+ Deno, which yt-dlp needs for YouTube). Clips also come in through a
 # Google Drive queue folder (My Drive\Crave Clipper\Queue) so Claude can send jobs from any chat.
@@ -9,10 +11,11 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.1.0'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.2.0'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
+$WebUrl    = 'https://aduseii.github.io/crave-clipper/'
 
 $AppDir     = Split-Path -Parent $PSCommandPath
 $DataDir    = Join-Path $env:APPDATA 'CraveClipper'
@@ -303,14 +306,11 @@ function Start-Clip($j) {
         }
     }
 
-    if ($j.remoteId -and (Test-Remote)) {
-        [void]$lines.Add(('set "CC_KEY={0}"' -f ([string]$script:S['WorkerKey'] -replace '[^A-Za-z0-9]', '')))
-        [void]$lines.Add('set "DENO_NO_UPDATE_CHECK=1"')
-        [void]$lines.Add('set "NO_COLOR=1"')
-        [void]$lines.Add('echo STAGE Uploading to the web app')
-        $files = ($outs | ForEach-Object { Q $_ }) -join ' '
-        [void]$lines.Add(('{0} run -A --no-prompt {1} {2} {3} {4}' -f (Q (Join-Path $BinDir 'deno.exe')), (Q $UploadScriptPath), (Q ([string]$script:S['Server']).TrimEnd('/')), (Q $j.remoteId), $files))
-        [void]$lines.Add('if errorlevel 1 goto fail')
+    if ($j.remoteId -and $outs.Count) {
+        # a small preview picture for the web app's list (not fatal if it fails)
+        $pv = Join-Path $WorkDir ($j.id + '.preview.jpg')
+        $pss = ''; if ($outs[0] -like '*.mp4') { $pss = '-ss 1 ' }
+        [void]$lines.Add(('{0} -y -hide_banner -loglevel error {1}-i {2} -frames:v 1 -vf "scale=360:-2" -q:v 6 {3}' -f $ff, $pss, (Q $outs[0]), (Q $pv)))
     }
     $cleanup = 'del /q {0} {1} >nul 2>nul' -f (Q $raw), (Q $tsrc)
     [void]$lines.Add($cleanup)
@@ -380,6 +380,7 @@ function Update-Running($j) {
             $script:tray.ShowBalloonTip(4000, $App, ('Clip ready: {0}' -f $j.name), [System.Windows.Forms.ToolTipIcon]::Info)
             $script:LastDoneFile = $j.outputs[0]
             Finish-DriveJob $j $true
+            Finish-RemoteJob $j
         } else {
             $err = ''
             $em = [regex]::Matches($all, '(?m)^.*ERROR.*$')
@@ -483,40 +484,12 @@ function Finish-DriveJob($j, [bool]$ok) {
 }
 
 # ---------------------------------------------------------------- web app worker
-# Polls <Server>/api/worker-next for jobs, reports progress to /api/worker-status, and the job's
-# .cmd uploads finished files with upload.ts (Deno + @vercel/blob) which also calls /api/worker-done.
-$UploadScriptPath = Join-Path $BinDir 'upload.ts'
-$UploadScript = @'
-// Crave Clipper uploader: sends finished clips to the web app's Vercel Blob store.
-// deno run -A upload.ts <server> <jobId> <file>...   (worker key in CC_KEY)
-import { put } from "npm:@vercel/blob@^1.1.1/client";
-const [server, jobId, ...files] = Deno.args;
-const key = Deno.env.get("CC_KEY") ?? "";
-const H = { "content-type": "application/json", "x-worker-key": key };
-const outputs = [];
-for (const f of files) {
-  const name = f.split(/[\\/]/).pop() ?? "clip";
-  const data = await Deno.readFile(f);
-  const r = await fetch(`${server}/api/worker-token`, { method: "POST", headers: H, body: JSON.stringify({ id: jobId, name, size: data.length }) });
-  if (!r.ok) throw new Error(`ERROR getting upload permission: ${r.status} ${await r.text()}`);
-  const { token, pathname } = await r.json();
-  console.log(`STAGE Uploading ${name}`);
-  const blob = await put(pathname, new Blob([data]), {
-    access: "public", token,
-    contentType: /\.jpe?g$/i.test(name) ? "image/jpeg" : "video/mp4",
-    multipart: data.length > 20_000_000,
-  });
-  outputs.push({ name, url: blob.url, downloadUrl: blob.downloadUrl, size: data.length });
-}
-const d = await fetch(`${server}/api/worker-done`, { method: "POST", headers: H, body: JSON.stringify({ id: jobId, outputs }) });
-if (!d.ok) throw new Error(`ERROR finishing the upload: ${d.status} ${await d.text()}`);
-console.log("UPLOAD_OK");
-'@
-try {
-    $cur = ''
-    if (Test-Path -LiteralPath $UploadScriptPath) { $cur = [IO.File]::ReadAllText($UploadScriptPath) }
-    if ($cur -ne $UploadScript) { [IO.File]::WriteAllText($UploadScriptPath, $UploadScript, (New-Object Text.UTF8Encoding $false)) }
-} catch { Write-Log "upload script: $_" }
+# Server = the Upstash Redis REST URL, WorkerKey = its token (set by "Connect this PC" in the web app).
+# Every call is one Redis command. Keys are shared with docs/app.js:
+#   cc:job:<id> job JSON (8 days)  cc:jobs list of ids  cc:queue ids waiting for this PC  cc:worker heartbeat
+$LuaNext  = "redis.call('SET','cc:worker',ARGV[1],'EX',3600) local id=redis.call('LPOP','cc:queue') if not id then return false end local j=redis.call('GET','cc:job:'..id) if not j then return false end return j"
+$LuaPatch = "local k='cc:job:'..ARGV[1] local s=redis.call('GET',k) if not s then return 'gone' end local j=cjson.decode(s) if j.status=='cancelled' then return 'cancel' end local p=cjson.decode(ARGV[2]) for a,b in pairs(p) do j[a]=b end local t=redis.call('TIME') j.updated=tonumber(t[1])*1000 redis.call('SET',k,cjson.encode(j),'EX',691200) return 'ok'"
+try { $old = Join-Path $BinDir 'upload.ts'; if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force } } catch {}
 
 $script:Http = New-Object System.Net.Http.HttpClient
 $script:Http.Timeout = [TimeSpan]::FromSeconds(30)
@@ -525,17 +498,19 @@ $script:NextPoll = Get-Date
 $script:LastRemoteJob = [datetime]::MinValue
 $script:RemoteState = 'Not connected'
 
-function Test-Remote { return [bool]($script:S['Server'] -and $script:S['WorkerKey']) }
-function Send-Remote([string]$path, $bodyObj) {
-    $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, (([string]$script:S['Server']).TrimEnd('/') + $path))
-    [void]$req.Headers.TryAddWithoutValidation('x-worker-key', [string]$script:S['WorkerKey'])
-    $json = '{}'
-    if ($null -ne $bodyObj) { $json = ConvertTo-Json -InputObject $bodyObj -Depth 6 -Compress }
+function Test-Remote { return [bool]($script:S['Server'] -and $script:S['WorkerKey'] -and ([string]$script:S['Server']) -match '\.upstash\.io$') }
+function Send-Remote([string[]]$cmd) {
+    $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, ([string]$script:S['Server']).TrimEnd('/'))
+    [void]$req.Headers.TryAddWithoutValidation('Authorization', 'Bearer ' + [string]$script:S['WorkerKey'])
+    $json = ConvertTo-Json -InputObject @($cmd) -Compress
     $req.Content = New-Object System.Net.Http.StringContent($json, [Text.Encoding]::UTF8, 'application/json')
     return $script:Http.SendAsync($req)
 }
 function Poll-Remote {
-    if (-not (Test-Remote)) { $script:RemoteState = 'Not connected'; return }
+    if (-not (Test-Remote)) {
+        if ($script:S['Server']) { $script:RemoteState = 'Old link: reconnect from the web app Settings' } else { $script:RemoteState = 'Not connected' }
+        return
+    }
     if ($script:PollTask) {
         if (-not $script:PollTask.IsCompleted) { return }
         try {
@@ -545,19 +520,20 @@ function Poll-Remote {
             if ($code -eq 200) {
                 $script:RemoteState = 'Connected'
                 $d = $txt | ConvertFrom-Json
-                if ($d.job) {
+                if ($d.result) {
+                    $job = ([string]$d.result) | ConvertFrom-Json
                     $script:LastRemoteJob = Get-Date
-                    $r = New-ClipJob $d.job 'web' '' ([string]$d.job.id)
+                    $r = New-ClipJob $job 'web' '' ([string]$job.id)
                     if ($r.error) {
-                        $tmp = @{ remoteId = [string]$d.job.id; status = 'error'; stage = 'Failed'; progress = 0; error = $r.error }
+                        $tmp = @{ remoteId = [string]$job.id; status = 'error'; stage = 'Failed'; progress = 0; error = $r.error }
                         Send-RemoteStatus $tmp $true
                     } else {
                         $script:tray.ShowBalloonTip(2500, $App, ('New clip from the web app: {0}' -f $r.name), [System.Windows.Forms.ToolTipIcon]::Info)
                         Send-RemoteStatus $r $true
                     }
                 }
-            } elseif ($code -eq 401) { $script:RemoteState = 'Wrong key: reconnect from the web app Settings' }
-            else { $script:RemoteState = "Web app error ($code)"; Write-Log "poll ${code}: $txt" }
+            } elseif ($code -eq 401) { $script:RemoteState = 'Token refused: reconnect from the web app Settings' }
+            else { $script:RemoteState = "Database error ($code)"; Write-Log "poll ${code}: $txt" }
         } catch {
             $script:RemoteState = 'Offline'
         }
@@ -570,12 +546,18 @@ function Poll-Remote {
     if ((Get-Date) -lt $script:NextPoll) { return }
     $busy = $false
     foreach ($j in $script:Jobs) { if ($j.status -eq 'running') { $busy = $true } }
-    try { $script:PollTask = Send-Remote '/api/worker-next' @{ version = $Version; ready = [bool]$script:Ready; busy = $busy } } catch { Write-Log "poll: $_"; $script:NextPoll = (Get-Date).AddSeconds(30) }
+    $now = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    $info = ConvertTo-Json -InputObject ([ordered]@{ lastSeen = $now; version = $Version; ready = [bool]$script:Ready; busy = $busy }) -Compress
+    try { $script:PollTask = Send-Remote @('EVAL', $LuaNext, '0', $info) } catch { Write-Log "poll: $_"; $script:NextPoll = (Get-Date).AddSeconds(30) }
+}
+function Send-Patch([string]$id, $patch) {
+    $json = ConvertTo-Json -InputObject $patch -Depth 5 -Compress
+    return Send-Remote @('EVAL', $LuaPatch, '0', $id, $json)
 }
 function Send-RemoteStatus($j, [bool]$force) {
     if (-not $j.remoteId -or -not (Test-Remote)) { return }
     if ($j.statusTask -and $j.statusTask.IsCompleted) {
-        try { $t = $j.statusTask.Result.Content.ReadAsStringAsync().Result; if ($t -match '"cancel"\s*:\s*true') { $j['cancelRequested'] = $true } } catch {}
+        try { $t = $j.statusTask.Result.Content.ReadAsStringAsync().Result; if ($t -match '"result"\s*:\s*"(cancel|gone)"') { $j['cancelRequested'] = $true } } catch {}
         $j['statusTask'] = $null
     }
     if (-not $force) {
@@ -583,9 +565,32 @@ function Send-RemoteStatus($j, [bool]$force) {
         if ($j.lastSent -and ((Get-Date) - $j.lastSent).TotalSeconds -lt 3) { return }
     }
     $st = [string]$j.status
-    if ($st -eq 'done') { return }   # the uploader reports success itself, after the files are online
+    if ($st -eq 'done') { return }   # Finish-RemoteJob reports success, with the file list
     $j['lastSent'] = Get-Date
-    try { $j['statusTask'] = Send-Remote '/api/worker-status' @{ id = $j.remoteId; status = $st; stage = [string]$j.stage; progress = [int]$j.progress; error = [string]$j.error } } catch { Write-Log "status: $_" }
+    try { $j['statusTask'] = Send-Patch $j.remoteId ([ordered]@{ status = $st; stage = [string]$j.stage; progress = [int]$j.progress; error = [string]$j.error }) } catch { Write-Log "status: $_" }
+}
+function Finish-RemoteJob($j) {
+    if (-not $j.remoteId -or -not (Test-Remote)) { return }
+    $drive = $false; $folder = [string]$script:S['OutDir']
+    try {
+        $q = Get-QueueDirs
+        if ($q) {
+            foreach ($o in $j.outputs) { if (Test-Path -LiteralPath $o) { Copy-Item -LiteralPath $o -Destination (Join-Path $q.Clips ([IO.Path]::GetFileName($o))) -Force } }
+            $drive = $true; $folder = $q.Clips
+        }
+    } catch { Write-Log "copy to drive: $_" }
+    $outs = @()
+    foreach ($o in $j.outputs) { if (Test-Path -LiteralPath $o) { $outs += [ordered]@{ name = [IO.Path]::GetFileName($o); size = [long](Get-Item -LiteralPath $o).Length } } }
+    $preview = ''
+    $pv = Join-Path $WorkDir ($j.id + '.preview.jpg')
+    try {
+        if (Test-Path -LiteralPath $pv) {
+            $bytes = [IO.File]::ReadAllBytes($pv)
+            if ($bytes.Length -lt 200000) { $preview = 'data:image/jpeg;base64,' + [Convert]::ToBase64String($bytes) }
+            Remove-Item -LiteralPath $pv -Force
+        }
+    } catch {}
+    try { [void](Send-Patch $j.remoteId ([ordered]@{ status = 'done'; stage = 'Done'; progress = 100; error = ''; outputs = @($outs); preview = $preview; drive = $drive; folder = $folder })) } catch { Write-Log "done: $_" }
 }
 
 # ---------------------------------------------------------------- tools: yt-dlp, FFmpeg, Deno
@@ -914,7 +919,7 @@ async function refresh(){
     state=await (await fetch('/api/state',{cache:'no-store'})).json();
     if(!prefilled){prefill();prefilled=true}
     renderSetup();renderJobs();
-    const srv=state.settings.Server;$('#webLink').hidden=!srv;if(srv)$('#webLink').href=srv;
+    const srv=state.settings.Server;$('#webLink').hidden=false;$('#webLink').href='https://aduseii.github.io/crave-clipper/';
     $('#remote').textContent=srv?'Web app: '+state.remote:'Not linked to the web app';
   }catch(e){}
 }
@@ -923,7 +928,7 @@ function prefill(){
   const p=new URLSearchParams(location.search);
   if(p.get('connect')==='1'){
     history.replaceState(null,'','/');
-    if(confirm('Link this PC to the Crave Clipper web app at '+p.get('server')+'?\n\nClips you start in the web app will be cut on this PC.'))
+    if(confirm('Link this PC to the Crave Clipper web app?\n\nClips you start in the web app will be cut on this PC.'))
       api('/api/connect',{server:p.get('server'),key:p.get('key')}).then(()=>alert('Linked. This PC will now pick up clips from the web app.')).catch(x=>alert(x.message));
   }
   fmts=new Set(state.settings.Formats||['16x9','4x5']);mode=state.settings.Mode||'fit';
@@ -1038,7 +1043,7 @@ function Handle-Request($ctx) {
             '/api/connect' {
                 $srv = ([string]$d.server).Trim().TrimEnd('/')
                 $key = ([string]$d.key).Trim()
-                if ($srv -notmatch '^https://[A-Za-z0-9.-]+$' -or $key -notmatch '^[A-Za-z0-9]{16,}$') { Send-Json $ctx @{ error = 'That connect link looks wrong. Open it again from the web app Settings.' } 400; break }
+                if ($srv -notmatch '^https://[A-Za-z0-9-]+\.upstash\.io$' -or $key -notmatch '^[A-Za-z0-9_=-]{20,}$') { Send-Json $ctx @{ error = 'That connect link looks wrong. Open it again from the web app Settings.' } 400; break }
                 $script:S['Server'] = $srv; $script:S['WorkerKey'] = $key
                 Save-Settings
                 $script:RemoteState = 'Connecting...'; $script:NextPoll = Get-Date
