@@ -12,7 +12,10 @@
 //   cc:send:<req> {status: sending|ready|done|error, done, chunks, size, name, error}
 //   cc:file:<req>:<n> base64 piece n of the file
 const DB_URL = 'https://careful-flounder-197339.upstash.io';
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
+const PC_NEEDS = '1.4.0';   // Download, Save to Drive and quality need this on the PC
+const older = (a, b) => { a = String(a || '0').split('.').map(Number); b = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
+const OLD_PC = 'Your PC is running an older Crave Clipper, so it can\'t do this yet. On the PC, right-click the Crave Clipper tray icon and choose Check for updates (or close and reopen it).';
 const JOB_TTL = 8 * 24 * 3600;
 const $ = s => document.querySelector(s);
 let state = null, fmts = new Set(['16x9', '4x5']), mode = 'fit', quality = '1080', pendingParams = null, timer = null;
@@ -235,6 +238,7 @@ async function saveBlob(blob, name) {
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 async function download(key) {
+  if (state.worker && older(state.worker.version, PC_NEEDS)) { alert(OLD_PC); return; }
   const [id, name] = [key.slice(0, key.indexOf('|')), key.slice(key.indexOf('|') + 1)];
   const j = state.jobs.find(x => x.id === id); if (!j) return;
   if (!pcOnline()) { alert('Your PC is off or asleep, so it can\'t send the file. Turn it on and try again, or use Save to Drive later.'); return; }
@@ -249,6 +253,7 @@ async function download(key) {
   } catch (x) { delete dl[key]; renderJobs(); alert(x.message); }
 }
 async function toDrive(id) {
+  if (state.worker && older(state.worker.version, PC_NEEDS)) { alert(OLD_PC); return; }
   const j = state.jobs.find(x => x.id === id); if (!j) return;
   if (!pcOnline()) { alert('Your PC is off or asleep. Turn it on and try again.'); return; }
   dl[id] = { msg: 'Saving to Drive...' }; renderJobs();
@@ -291,9 +296,11 @@ function renderPc() {
   el.className = 'pcstat ' + (online ? 'on' : 'off');
   el.innerHTML = '<i></i>' + (online ? (w.ready ? 'PC connected' : 'PC setting up its tools') : (w ? 'PC offline' : 'PC not connected'));
   const waiting = (state.jobs || []).some(j => j.status === 'queued');
-  $('#pcBanner').hidden = !(!online && waiting) && !!w;
+  const old = online && older(w.version, PC_NEEDS);
+  $('#pcBanner').hidden = !(!online && waiting) && !!w && !old;
   $('#pcBanner').innerHTML = !w
     ? 'Your PC isn\'t connected yet. Install Crave Clipper on it, then open <b>Settings</b> here and click <b>Connect this PC</b> on the PC.'
+    : old ? 'Your PC has Crave Clipper ' + esc(w.version) + '. Quality choices, Download and Save to Drive need ' + PC_NEEDS + ' or newer. On the PC, right-click the Crave Clipper tray icon and choose <b>Check for updates</b>.'
     : 'Your PC is offline. Waiting clips start as soon as it\'s on with Crave Clipper running.';
 }
 

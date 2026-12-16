@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.4.0'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.4.1'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -1369,7 +1369,7 @@ $timer.Start()
 $updTimer = New-Object System.Windows.Forms.Timer
 $updTimer.Interval = 20000
 $updTimer.Add_Tick({
-    $updTimer.Interval = 6 * 3600 * 1000
+    $updTimer.Interval = 30 * 60 * 1000   # new versions arrive within half an hour
     Invoke-UpdateCheck $false
     Update-Tools $false
 })
