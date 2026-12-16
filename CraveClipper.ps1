@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.4.1'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.4.2'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -258,6 +258,9 @@ function Start-Clip($j) {
     $raw  = Join-Path $WorkDir ($j.id + '.raw.mp4')
     $tsrc = Join-Path $WorkDir ($j.id + '.thumb.mp4')
     $dur  = $j.end - $j.start
+    # Download a little either side, then cut exactly ourselves while encoding: yt-dlp's own cuts
+    # (separate video and audio streams) often run past the end time.
+    $pad  = [Math]::Min(2.0, [double]$j.start)
     $hasThumb = ($null -ne $j.thumb)
     $needClip = -not [bool]$j.thumbOnly
     $thumbInside = $hasThumb -and $needClip -and ($j.thumb -ge $j.start) -and ($j.thumb -lt ($j.end - 0.05))
@@ -279,7 +282,7 @@ function Start-Clip($j) {
     [void]$lines.Add(('set "PATH={0};%PATH%"' -f $BinDir))
 
     if ($needClip) {
-        $section = '*{0}-{1}' -f $j.start.ToString('0.###', $inv), $j.end.ToString('0.###', $inv)
+        $section = '*{0}-{1}' -f ($j.start - $pad).ToString('0.###', $inv), ($j.end + 2).ToString('0.###', $inv)
         [void]$lines.Add('echo STAGE Downloading the clip')
         [void]$lines.Add(('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
             $yt, (Q $BinDir), $cookie, $ytFmt, (Q $section), (Q (Join-Path $WorkDir ($j.id + '.raw.%(ext)s'))), (Q $j.url)))
@@ -288,7 +291,7 @@ function Start-Clip($j) {
     }
 
     if ($hasThumb) {
-        $src = $raw; $ss = $j.thumb - $j.start
+        $src = $raw; $ss = $j.thumb - $j.start + $pad
         if (-not $thumbInside) {
             # the thumbnail moment is outside the clip: fetch just those two seconds
             $src = $tsrc; $ss = 0
@@ -316,7 +319,7 @@ function Start-Clip($j) {
             $fa = Get-FrameArgs $f $j.mode
             if ($fa -like '-filter_complex*') { $fa += ' -map 0:a?' }
             [void]$lines.Add(('echo STAGE Saving {0}' -f $fi.Label))
-            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -stats -i {1} {2} {3} {4}' -f $ff, (Q $raw), $fa, $enc, (Q $out)))
+            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -stats -i {1} -ss {2} -t {3} {4} {5} {6}' -f $ff, (Q $raw), $pad.ToString('0.###', $inv), $dur.ToString('0.###', $inv), $fa, $enc, (Q $out)))
             [void]$lines.Add('if errorlevel 1 goto fail')
         }
     }
