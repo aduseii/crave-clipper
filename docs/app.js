@@ -262,5 +262,8 @@ async function start() {
   await refresh();
   if (pendingParams) { applyParams(pendingParams); pendingParams = null; }
 }
+// One-tap unlock: https://aduseii.github.io/crave-clipper/#k=<token> saves the token on this device
+// (the part after # never leaves the browser), then clears it from the address bar.
+(() => { const m = location.hash.match(/[#&]k=([^&]+)/); if (m) { store.set(decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + location.search); } })();
 if (location.search) pendingParams = new URLSearchParams(location.search);
 start();
