@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.2.0'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.2.1'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -601,24 +601,46 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Say([string]$m) { [IO.File]::WriteAllText($Status, $m) }
+function Get-File([string[]]$Urls, [string]$Out) {
+    # curl.exe (built into Windows 10/11) resumes and retries; big downloads used to time out
+    $curl = Join-Path $env:WINDIR 'System32\curl.exe'
+    $last = ''
+    foreach ($u in $Urls) {
+        for ($try = 1; $try -le 3; $try++) {
+            if (Test-Path -LiteralPath $curl) {
+                & $curl -L -f -s -S --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 30 --speed-limit 1024 --speed-time 120 -C - -o $Out $u 2>&1 | Out-Null
+                if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $Out) -and (Get-Item -LiteralPath $Out).Length -gt 0) { return }
+                $last = "curl exit $LASTEXITCODE"
+                if ($LASTEXITCODE -eq 33) { Remove-Item -LiteralPath $Out -Force -ErrorAction SilentlyContinue }
+            } else {
+                try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 1800 -Uri $u -OutFile $Out; return } catch { $last = $_.Exception.Message }
+            }
+            Start-Sleep -Seconds (5 * $try)
+        }
+        Remove-Item -LiteralPath $Out -Force -ErrorAction SilentlyContinue
+    }
+    throw "Download failed ($last)"
+}
 try {
     if (-not (Test-Path -LiteralPath $Bin)) { New-Item -ItemType Directory -Force -Path $Bin | Out-Null }
-    $tmp = Join-Path $env:TEMP ('CraveClipperSetup-' + [guid]::NewGuid().ToString('N'))
+    $tmp = Join-Path $env:TEMP 'CraveClipperSetup'
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     if (-not (Test-Path -LiteralPath (Join-Path $Bin 'yt-dlp.exe'))) {
         Say 'Downloading yt-dlp...'
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile (Join-Path $Bin 'yt-dlp.exe')
+        Get-File @('https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe') (Join-Path $Bin 'yt-dlp.exe')
     }
     if (-not (Test-Path -LiteralPath (Join-Path $Bin 'deno.exe'))) {
         Say 'Downloading Deno (yt-dlp needs it for YouTube)...'
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip' -OutFile (Join-Path $tmp 'deno.zip')
+        Get-File @('https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip') (Join-Path $tmp 'deno.zip')
+        Remove-Item -LiteralPath (Join-Path $tmp 'deno') -Recurse -Force -ErrorAction SilentlyContinue
         [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp 'deno.zip'), (Join-Path $tmp 'deno'))
         Copy-Item -LiteralPath (Join-Path $tmp 'deno\deno.exe') -Destination (Join-Path $Bin 'deno.exe') -Force
     }
     if (-not (Test-Path -LiteralPath (Join-Path $Bin 'ffmpeg.exe'))) {
-        Say 'Downloading FFmpeg (about 150 MB, takes a minute)...'
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' -OutFile (Join-Path $tmp 'ffmpeg.zip')
+        Say 'Downloading FFmpeg (about 120 MB, a few minutes on a slow line)...'
+        Get-File @('https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip', 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip') (Join-Path $tmp 'ffmpeg.zip')
         Say 'Unpacking FFmpeg...'
+        Remove-Item -LiteralPath (Join-Path $tmp 'ffmpeg') -Recurse -Force -ErrorAction SilentlyContinue
         [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp 'ffmpeg.zip'), (Join-Path $tmp 'ffmpeg'))
         Get-ChildItem -LiteralPath (Join-Path $tmp 'ffmpeg') -Recurse -File | Where-Object { $_.Name -in 'ffmpeg.exe', 'ffprobe.exe' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Bin $_.Name) -Force }
     }
@@ -630,6 +652,7 @@ try {
 '@
 $script:Ready = Test-Ready
 $script:SetupProc = $null
+$script:SetupFailedAt = [datetime]::MinValue
 function Start-Setup {
     if ($script:SetupProc -and -not $script:SetupProc.HasExited) { return }
     $path = Join-Path $DataDir 'setup.ps1'
@@ -649,6 +672,7 @@ function Check-Setup {
     } elseif (-not $script:SetupProc -or $script:SetupProc.HasExited) {
         $t = Get-SetupText
         if ($t -notlike 'SETUP FAILED*') { Start-Setup }
+        elseif (((Get-Date) - $script:SetupFailedAt).TotalMinutes -ge 5) { $script:SetupFailedAt = Get-Date; Start-Setup }
     }
 }
 function Update-Tools([bool]$force = $false) {
