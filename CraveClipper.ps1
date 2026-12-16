@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.3.0'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.4.0'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -157,7 +157,7 @@ function Get-JobView($j, [bool]$full = $false) {
     $v = [ordered]@{
         id = $j.id; url = $j.url; videoId = $j.videoId; name = $j.name
         start = $j.start; end = $j.end; startText = (Format-Time $j.start); endText = (Format-Time $j.end)
-        formats = @($j.formats); mode = $j.mode; source = $j.source
+        formats = @($j.formats); mode = $j.mode; quality = $j.quality; source = $j.source
         status = $j.status; stage = $j.stage; progress = $j.progress; error = $j.error
         outputs = @($j.outputs); created = $j.created
         thumb = $j.thumb; thumbOnly = [bool]$j.thumbOnly; thumbText = ''
@@ -208,6 +208,8 @@ function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '', [str
     if ($fmts.Count -eq 0) { $fmts = @($script:S['Formats']) }
     $mode = [string]$d.mode
     if ($mode -ne 'fit' -and $mode -ne 'crop') { $mode = [string]$script:S['Mode'] }
+    $quality = [string]$d.quality
+    if (-not $QualityInfo.Contains($quality)) { $quality = '1080' }
 
     $vid = Get-VideoId $url
     $name = Clean-Name ([string]$d.name)
@@ -219,7 +221,7 @@ function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '', [str
     $id = '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), ([guid]::NewGuid().ToString('N').Substring(0, 4))
     $j = @{
         id = $id; url = $url; videoId = $vid; name = $name; start = $start; end = $end
-        formats = $fmts; mode = $mode; source = $source; driveFile = $driveFile
+        formats = $fmts; mode = $mode; quality = $quality; source = $source; driveFile = $driveFile
         thumb = $thumb; thumbOnly = $thumbOnly; remoteId = $remoteId
         status = 'queued'; stage = 'Waiting'; progress = 0; error = ''; outputs = @()
         created = (Get-Date).ToString('s')
@@ -229,6 +231,17 @@ function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '', [str
     return $j
 }
 
+# Quality: the most YouTube resolution to fetch (-S res:N picks the closest at or below it, or the best
+# there is if the video is smaller), and how hard to encode. Above 1080p YouTube only has VP9/AV1,
+# which is fine: every clip is re-encoded to H.264 MP4 for Instagram, X and TikTok.
+$QualityInfo = [ordered]@{
+    'best' = @{ Sort = 'res,fps';      Enc = '-c:v libx264 -preset medium -crf 16'; Audio = '256k' }
+    '2160' = @{ Sort = 'res:2160,fps'; Enc = '-c:v libx264 -preset medium -crf 16'; Audio = '256k' }
+    '1440' = @{ Sort = 'res:1440,fps'; Enc = '-c:v libx264 -preset medium -crf 17'; Audio = '256k' }
+    '1080' = @{ Sort = 'res:1080,fps,vcodec:avc1'; Enc = '-c:v libx264 -preset veryfast -crf 18'; Audio = '192k' }
+    '720'  = @{ Sort = 'res:720,fps,vcodec:avc1';  Enc = '-c:v libx264 -preset veryfast -crf 20'; Audio = '160k' }
+    '480'  = @{ Sort = 'res:480,vcodec:avc1';      Enc = '-c:v libx264 -preset veryfast -crf 23'; Audio = '128k' }
+}
 function Get-FrameArgs([string]$f, [string]$mode) {
     # ffmpeg video filter arguments for a format; '' keeps the original 16:9 frame
     if ($f -eq '16x9') { return '' }
@@ -253,8 +266,10 @@ function Start-Clip($j) {
     if ($script:S['Cookies']) { $cookie = '--cookies-from-browser ' + [string]$script:S['Cookies'] + ' ' }
     $yt = Q (Join-Path $BinDir 'yt-dlp.exe')
     $ff = Q (Join-Path $BinDir 'ffmpeg.exe')
-    $ytFmt = '-f "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b"'
-    $enc = '-c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart'
+    $qk = [string]$j.quality; if (-not $QualityInfo.Contains($qk)) { $qk = '1080' }
+    $qi = $QualityInfo[$qk]
+    $ytFmt = '-f "bv*+ba/b" -S "{0}"' -f $qi.Sort
+    $enc = '{0} -pix_fmt yuv420p -c:a aac -b:a {1} -movflags +faststart' -f $qi.Enc, $qi.Audio
 
     $script:Reserved.Clear()
     $outs = @()
@@ -867,6 +882,18 @@ dialog::backdrop{background:#000a}
           <span class="chip" data-m="crop">Fill &middot; crop to the centre</span>
         </div>
       </div>
+      <div class="field">
+        <label>Quality</label>
+        <div class="chips" id="quality">
+          <span class="chip" data-q="best">Best available</span>
+          <span class="chip" data-q="2160">4K</span>
+          <span class="chip" data-q="1440">1440p</span>
+          <span class="chip" data-q="1080">1080p</span>
+          <span class="chip" data-q="720">720p</span>
+          <span class="chip" data-q="480">480p &middot; small file</span>
+        </div>
+        <div class="hint" style="margin-top:6px">Higher quality keeps 4:5 and 9:16 crops sharper. If the video doesn't come that high, you get its best.</div>
+      </div>
       <div class="field" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
         <button class="btn primary" id="go">Clip it</button>
         <span class="hint">Times like 17:20 or 1:02:05. Clips save to your Sitcom Crave Clips folder.</span>
@@ -914,9 +941,11 @@ async function api(path, body){const r=await fetch(path,{method:'POST',headers:H
 function setChips(){
   document.querySelectorAll('#formats .chip').forEach(c=>c.classList.toggle('on',fmts.has(c.dataset.f)));
   document.querySelectorAll('#mode .chip').forEach(c=>c.classList.toggle('on',c.dataset.m===mode));
+  document.querySelectorAll('#quality .chip').forEach(c=>c.classList.toggle('on',c.dataset.q===quality));
 }
 document.querySelectorAll('#formats .chip').forEach(c=>c.onclick=()=>{fmts.has(c.dataset.f)?fmts.delete(c.dataset.f):fmts.add(c.dataset.f);if(!fmts.size)fmts.add(c.dataset.f);setChips()});
 document.querySelectorAll('#mode .chip').forEach(c=>c.onclick=()=>{mode=c.dataset.m;setChips()});
+let quality='1080';document.querySelectorAll('#quality .chip').forEach(c=>c.onclick=()=>{quality=c.dataset.q;setChips()});
 
 let pvTimer, player=null, playerVid='', apiReady=false, pendingLoad=null;
 window.onYouTubeIframeAPIReady=()=>{apiReady=true;if(pendingLoad){pendingLoad();pendingLoad=null}};
@@ -961,7 +990,7 @@ $('#thumbOnly').onchange=()=>{$('#clipTimes').classList.toggle('dim',$('#thumbOn
 
 async function submit(){
   $('#err').textContent='';
-  const body={url:$('#url').value.trim(),start:$('#start').value.trim(),end:$('#end').value.trim(),thumb:$('#thumb').value.trim(),thumbOnly:$('#thumbOnly').checked,name:$('#name').value.trim(),formats:[...fmts],mode};
+  const body={url:$('#url').value.trim(),start:$('#start').value.trim(),end:$('#end').value.trim(),thumb:$('#thumb').value.trim(),thumbOnly:$('#thumbOnly').checked,name:$('#name').value.trim(),formats:[...fmts],mode,quality};
   if(!body.url){$('#err').textContent='Paste a YouTube link first.';return}
   if(body.thumb&&secs(body.thumb)==null){$('#err').textContent='The thumbnail time must look like 17:45 or 1:02:05.';return}
   if(body.thumbOnly){if(!body.thumb){$('#err').textContent='Pick a time for the thumbnail.';return}}
@@ -998,7 +1027,7 @@ $('#jobs').addEventListener('click',async e=>{
     if(b.dataset.open)await api('/api/open',{id:b.dataset.open,i:+b.dataset.i});
     if(b.dataset.retry)await api('/api/retry',{id:b.dataset.retry});
     if(b.dataset.remove)await api('/api/remove',{id:b.dataset.remove});
-    if(b.dataset.load){const j=state.jobs.find(x=>x.id===b.dataset.load);if(j){$('#url').value=j.url;$('#start').value=j.startText;$('#end').value=j.endText;$('#name').value=j.name;$('#thumb').value=j.thumbText||'';$('#thumbOnly').checked=!!j.thumbOnly;$('#thumbOnly').onchange();fmts=new Set(j.formats);mode=j.mode;setChips();preview(false);window.scrollTo({top:0,behavior:'smooth'})}}
+    if(b.dataset.load){const j=state.jobs.find(x=>x.id===b.dataset.load);if(j){$('#url').value=j.url;$('#start').value=j.startText;$('#end').value=j.endText;$('#name').value=j.name;$('#thumb').value=j.thumbText||'';$('#thumbOnly').checked=!!j.thumbOnly;$('#thumbOnly').onchange();fmts=new Set(j.formats);mode=j.mode;quality=j.quality||'1080';setChips();preview(false);window.scrollTo({top:0,behavior:'smooth'})}}
     await refresh();
   }catch(x){alert(x.message)}
 });
@@ -1037,6 +1066,7 @@ function prefill(){
   if(p.get('formats'))fmts=new Set(p.get('formats').split(',').map(x=>x.trim().replace(':','x')).filter(x=>['16x9','4x5','9x16'].includes(x)));
   if(!fmts.size)fmts=new Set(['16x9']);
   if(p.get('mode')==='fit'||p.get('mode')==='crop')mode=p.get('mode');
+  if(['best','2160','1440','1080','720','480'].includes(p.get('quality')))quality=p.get('quality');
   setChips();preview(false);
   if(p.get('go')==='1'){history.replaceState(null,'','/');submit()}
   else if(location.search)history.replaceState(null,'','/');

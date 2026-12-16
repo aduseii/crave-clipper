@@ -136,6 +136,18 @@ input[type=password]:focus{border-color:var(--a2)}
           <span class="chip" data-m="crop">Fill &middot; crop to the centre</span>
         </div>
       </div>
+      <div class="field">
+        <label>Quality</label>
+        <div class="chips" id="quality">
+          <span class="chip" data-q="best">Best available</span>
+          <span class="chip" data-q="2160">4K</span>
+          <span class="chip" data-q="1440">1440p</span>
+          <span class="chip" data-q="1080">1080p</span>
+          <span class="chip" data-q="720">720p</span>
+          <span class="chip" data-q="480">480p &middot; small file</span>
+        </div>
+        <div class="hint" style="margin-top:6px">Higher quality keeps 4:5 and 9:16 crops sharper. If the video doesn't go that high, you get its best.</div>
+      </div>
       <div class="field" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
         <button class="btn primary" id="go">Clip it</button>
         <span class="hint">Your PC cuts it, and it shows up below. Then you choose: download it, or save it to Google Drive.</span>
