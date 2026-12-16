@@ -1,14 +1,18 @@
 // Crave Clipper web app (static, on GitHub Pages).
 // There is no server: this page talks straight to the Upstash Redis database with the token you
 // unlock it with (kept only in this browser). Your PC (Crave Clipper 1.2.0+) is the worker: it takes
-// jobs from the same database, cuts them at home (YouTube blocks cloud servers), saves them to
-// Google Drive (My Drive\Crave Clipper\Clips) and writes the result back here.
+// jobs from the same database, cuts them at home (YouTube blocks cloud servers) and writes the result
+// back here. Then you choose per clip: Download (the PC sends the file through the database in 1 MB
+// base64 pieces that expire after 30 min; this page deletes them once saved) or Save to Drive.
 //
 // Redis keys (shared with CraveClipper.ps1, keep them in step):
 //   cc:job:<id>  JSON job, expires after 8 days      cc:jobs   list of job ids, newest first
 //   cc:queue     ids waiting for the PC (RPUSH/LPOP)  cc:worker PC heartbeat JSON
+//   cc:actions   requests for the PC (RPUSH/LPOP): {req, id, action: 'send'|'drive', file, names}
+//   cc:send:<req> {status: sending|ready|done|error, done, chunks, size, name, error}
+//   cc:file:<req>:<n> base64 piece n of the file
 const DB_URL = 'https://careful-flounder-197339.upstash.io';
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const JOB_TTL = 8 * 24 * 3600;
 const $ = s => document.querySelector(s);
 let state = null, fmts = new Set(['16x9', '4x5']), mode = 'fit', pendingParams = null, timer = null;
@@ -163,21 +167,98 @@ function renderJobs() {
     const outs = arr(j.outputs);
     const img = st === 'done' && j.preview ? '<div class="thumbs"><img src="' + esc(j.preview) + '" alt=""></div>' : '';
     const files = st === 'done' && outs.length ? '<div class="files">' + outs.map(o => '<div><b>' + esc(o.name) + '</b> ' + esc(mb(o.size)) + '</div>').join('') +
-      '<div style="margin-top:4px">' + (j.drive ? 'Saved in Google Drive &rsaquo; Crave Clipper &rsaquo; Clips, and on your PC.' : 'Saved on your PC in ' + esc(j.folder || 'Videos\\Sitcom Crave Clips') + '. Install Google Drive for desktop on the PC to get clips on your phone too.') + '</div></div>' : '';
-    const links = st === 'done' && j.drive ? '<a class="btn small dl" href="' + esc(driveSearch(j.name)) + '" target="_blank" rel="noopener">Open in Drive</a>' : '';
+      '<div style="margin-top:4px">' + (j.drive ? 'Saved in Google Drive &rsaquo; Crave Clipper &rsaquo; Clips, and on your PC.' : 'On your PC in ' + esc(j.folder || 'Videos\\Sitcom Crave Clips') + '.') + '</div></div>' : '';
+    const ask = st === 'done' && outs.length ? '<div class="ask">' + (j.drive ? 'Download a file, or open it in Drive:' : 'Download it, or save it to Drive?') + '</div><div class="outs">' +
+      outs.map(o => { const k = j.id + '|' + o.name, d = dl[k]; return d && d.ready ? '<button class="btn small primary" data-save="' + esc(k) + '">Save ' + esc(outLabel(o)) + '</button>' :
+        '<button class="btn small dl" data-get="' + esc(k) + '"' + (d ? ' disabled' : '') + '>' + (d ? esc(d.msg) : 'Download ' + esc(outLabel(o))) + '</button>'; }).join('') +
+      (j.drive ? '<a class="btn small" href="' + esc(driveSearch(j.name)) + '" target="_blank" rel="noopener">Open in Drive</a>'
+        : j.canDrive === false ? '' : '<button class="btn small" data-drive="' + esc(j.id) + '"' + (dl[j.id] ? ' disabled' : '') + '>' + (dl[j.id] ? esc(dl[j.id].msg) : 'Save to Drive') + '</button>') +
+      '</div>' : '';
+    const links = '';
     const times = j.thumbOnly ? 'Thumbnail only at ' + fmt(j.thumb) : fmt(j.start) + ' to ' + fmt(j.end) + (j.thumb != null ? ' &middot; thumbnail at ' + fmt(j.thumb) : '');
     return '<div class="job"><div class="jtop"><span class="jname">' + esc(j.name) + '</span><span class="pill ' + esc(st) + '">' + esc(label) + '</span></div>' +
       '<div class="jmeta">' + times + ' &middot; ' + arr(j.formats).map(f => esc(f.replace('x', ':'))).join(', ') + (st === 'running' || st === 'queued' ? ' &middot; ' + esc(j.stage) : '') + '</div>' +
       (st === 'running' ? '<div class="bar"><i style="width:' + (+j.progress || 2) + '%"></i></div>' : '') +
-      (st === 'error' ? '<div class="jerr">' + esc(j.error) + '</div>' : '') + img + files +
+      (st === 'error' ? '<div class="jerr">' + esc(j.error) + '</div>' : '') + img + files + ask +
       '<div class="outs">' + links +
       (st === 'error' || st === 'queued' || st === 'cancelled' ? '<button class="btn small" data-retry="' + esc(j.id) + '">' + (st === 'queued' ? 'Resend' : 'Retry') + '</button>' : '') +
       '<button class="btn small" data-load="' + esc(j.id) + '">Edit times</button>' +
       '<button class="btn small" data-remove="' + esc(j.id) + '">' + (st === 'running' ? 'Cancel' : 'Remove') + '</button></div></div>';
   }).join('');
 }
+// ---------------------------------------------------------------- Download / Save to Drive
+const dl = {};   // per file (jobId|name) or per job (Save to Drive): {msg, ready, blob, name}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const pcOnline = () => state && state.worker && (Date.now() - state.worker.lastSeen) < 60000;
+const newReq = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+async function ask(action, j, file) {
+  const req = newReq();
+  await redis('RPUSH', 'cc:actions', JSON.stringify({ req, id: j.id, action, file: file || '', names: arr(j.outputs).map(o => o.name) }));
+  return req;
+}
+async function waitFor(req, onProgress) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < 15 * 60000) {
+    await sleep(1500);
+    const s = await redis('GET', 'cc:send:' + req);
+    if (!s) { if (Date.now() - t0 > 45000) throw new Error(pcOnline() ? 'Your PC didn\'t answer. Try again.' : 'Your PC is off or asleep. Turn it on and try again.'); continue; }
+    const v = JSON.parse(s);
+    if (v.status === 'error') throw new Error(v.error || 'The PC couldn\'t do that.');
+    if (v.status === 'ready' || v.status === 'done') return v;
+    onProgress && onProgress(v);
+  }
+  throw new Error('That took too long. Try again.');
+}
+const mime = n => /\.mp4$/i.test(n) ? 'video/mp4' : /\.jpe?g$/i.test(n) ? 'image/jpeg' : 'application/octet-stream';
+async function fetchFile(req, v, onProgress) {
+  const parts = [];
+  for (let i = 0; i < v.chunks; i += 4) {
+    const keys = []; for (let k = i; k < Math.min(v.chunks, i + 4); k++) keys.push(['GET', 'cc:file:' + req + ':' + k]);
+    const got = await pipe(keys);
+    got.forEach(b64 => { if (!b64) throw new Error('The file expired. Try again.'); const bin = atob(b64), u = new Uint8Array(bin.length); for (let x = 0; x < bin.length; x++) u[x] = bin.charCodeAt(x); parts.push(u); });
+    onProgress && onProgress(Math.min(v.chunks, i + 4), v.chunks);
+  }
+  const del = [['DEL', 'cc:send:' + req]]; for (let k = 0; k < v.chunks; k++) del.push(['DEL', 'cc:file:' + req + ':' + k]);
+  pipe(del).catch(() => { });
+  return new Blob(parts, { type: mime(v.name) });
+}
+const touch = matchMedia('(pointer: coarse)').matches;
+async function saveBlob(blob, name) {
+  const file = new File([blob], name, { type: blob.type });
+  if (touch && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+async function download(key) {
+  const [id, name] = [key.slice(0, key.indexOf('|')), key.slice(key.indexOf('|') + 1)];
+  const j = state.jobs.find(x => x.id === id); if (!j) return;
+  if (!pcOnline()) { alert('Your PC is off or asleep, so it can\'t send the file. Turn it on and try again, or use Save to Drive later.'); return; }
+  const set = msg => { dl[key] = { msg }; renderJobs(); };
+  try {
+    set('Asking your PC...');
+    const req = await ask('send', j, name);
+    const v = await waitFor(req, p => set('PC sending ' + Math.round(100 * (p.done || 0) / (p.chunks || 1)) + '%'));
+    const blob = await fetchFile(req, v, (a, b) => set('Downloading ' + Math.round(100 * a / b) + '%'));
+    if (touch) { dl[key] = { ready: true, blob, name: v.name || name }; renderJobs(); }   // a tap is needed to open Save/Share
+    else { await saveBlob(blob, v.name || name); delete dl[key]; renderJobs(); }
+  } catch (x) { delete dl[key]; renderJobs(); alert(x.message); }
+}
+async function toDrive(id) {
+  const j = state.jobs.find(x => x.id === id); if (!j) return;
+  if (!pcOnline()) { alert('Your PC is off or asleep. Turn it on and try again.'); return; }
+  dl[id] = { msg: 'Saving to Drive...' }; renderJobs();
+  try { const req = await ask('drive', j); await waitFor(req); redis('DEL', 'cc:send:' + req).catch(() => { }); }
+  catch (x) { alert(x.message); }
+  delete dl[id]; await refresh();
+}
+
 $('#jobs').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.get) { download(b.dataset.get); return; }
+  if (b.dataset.drive) { toDrive(b.dataset.drive); return; }
+  if (b.dataset.save) { const d = dl[b.dataset.save]; if (d && d.blob) { await saveBlob(d.blob, d.name); delete dl[b.dataset.save]; renderJobs(); } return; }
   try {
     if (b.dataset.retry) {
       const j = await getJob(b.dataset.retry);
@@ -189,7 +270,7 @@ $('#jobs').addEventListener('click', async e => {
         // the PC stops it on its next progress report
         j.status = 'cancelled'; j.stage = 'Cancelling'; await saveJob(j); await redis('LREM', 'cc:queue', 0, j.id);
       } else {
-        if (!confirm('Remove this clip from the list? The files stay in your Drive and on your PC.')) return;
+        if (!confirm('Remove this clip from the list? The files stay on your PC (and in Drive if you saved them there).')) return;
         await pipe([['LREM', 'cc:queue', 0, b.dataset.remove], ['LREM', 'cc:jobs', 0, b.dataset.remove], ['DEL', 'cc:job:' + b.dataset.remove]]);
       }
     }

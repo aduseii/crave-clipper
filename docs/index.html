@@ -69,6 +69,8 @@ dialog::backdrop{background:#000a}
 .preview iframe,#player{width:100%;height:100%;border:0}
 a.btn{text-decoration:none;display:inline-block}
 .dl{border-color:#4a3a6e}
+.ask{margin-top:10px;font-weight:600;font-size:14px}.ask+.outs{margin-top:6px}
+.btn[disabled]{opacity:.6;cursor:default}
 .thumbs{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.thumbs img{height:90px;border-radius:8px;border:1px solid var(--line);display:block}
 .pcstat{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:700;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:7px 12px;background:var(--panel)}
 .pcstat i{width:8px;height:8px;border-radius:50%;background:#6b6478}.pcstat.on i{background:var(--ok);box-shadow:0 0 8px var(--ok)}.pcstat.on{color:#bbf7d0}
@@ -136,7 +138,7 @@ input[type=password]:focus{border-color:var(--a2)}
       </div>
       <div class="field" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
         <button class="btn primary" id="go">Clip it</button>
-        <span class="hint">Your PC cuts it, saves it to your Google Drive, and it shows up below.</span>
+        <span class="hint">Your PC cuts it, and it shows up below. Then you choose: download it, or save it to Google Drive.</span>
       </div>
       <div class="err" id="err"></div>
     </div>
@@ -149,7 +151,7 @@ input[type=password]:focus{border-color:var(--a2)}
   </div>
 
   <h2 id="jobsTitle">Clips</h2>
-  <div class="hint" style="margin:-6px 0 12px">Finished clips save to your Google Drive in <b>Crave Clipper &rsaquo; Clips</b> (open the Drive app on your phone), and to Videos\Sitcom Crave Clips on your PC. The list here keeps the last 8 days.</div>
+  <div class="hint" style="margin:-6px 0 12px">Finished clips are kept on your PC in Videos\Sitcom Crave Clips. Press <b>Download</b> to get a file on this device (your PC has to be on), or <b>Save to Drive</b> to put the clip in Google Drive &rsaquo; Crave Clipper &rsaquo; Clips. The list here keeps the last 8 days.</div>
   <div id="jobs"></div>
 </div>
 

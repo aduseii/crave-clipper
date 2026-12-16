@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.2.1'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.3.0'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -487,7 +487,9 @@ function Finish-DriveJob($j, [bool]$ok) {
 # Server = the Upstash Redis REST URL, WorkerKey = its token (set by "Connect this PC" in the web app).
 # Every call is one Redis command. Keys are shared with docs/app.js:
 #   cc:job:<id> job JSON (8 days)  cc:jobs list of ids  cc:queue ids waiting for this PC  cc:worker heartbeat
-$LuaNext  = "redis.call('SET','cc:worker',ARGV[1],'EX',3600) local id=redis.call('LPOP','cc:queue') if not id then return false end local j=redis.call('GET','cc:job:'..id) if not j then return false end return j"
+#   cc:actions  requests from the web app ("send" a file for download, "drive" = copy to Google Drive)
+#   cc:send:<req> progress of a request   cc:file:<req>:<n> base64 chunks of a file being sent (30 min)
+$LuaNext  = "redis.call('SET','cc:worker',ARGV[1],'EX',3600) local a=redis.call('LPOP','cc:actions') or '' local id=redis.call('LPOP','cc:queue') local j='' if id then j=redis.call('GET','cc:job:'..id) or '' end return {j,a}"
 $LuaPatch = "local k='cc:job:'..ARGV[1] local s=redis.call('GET',k) if not s then return 'gone' end local j=cjson.decode(s) if j.status=='cancelled' then return 'cancel' end local p=cjson.decode(ARGV[2]) for a,b in pairs(p) do j[a]=b end local t=redis.call('TIME') j.updated=tonumber(t[1])*1000 redis.call('SET',k,cjson.encode(j),'EX',691200) return 'ok'"
 try { $old = Join-Path $BinDir 'upload.ts'; if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force } } catch {}
 
@@ -520,8 +522,10 @@ function Poll-Remote {
             if ($code -eq 200) {
                 $script:RemoteState = 'Connected'
                 $d = $txt | ConvertFrom-Json
-                if ($d.result) {
-                    $job = ([string]$d.result) | ConvertFrom-Json
+                $res = @($d.result)
+                if ($res.Count -gt 1 -and [string]$res[1]) { try { Start-Action (([string]$res[1]) | ConvertFrom-Json) } catch { Write-Log "action: $_" } }
+                if ($res.Count -gt 0 -and [string]$res[0]) {
+                    $job = ([string]$res[0]) | ConvertFrom-Json
                     $script:LastRemoteJob = Get-Date
                     $r = New-ClipJob $job 'web' '' ([string]$job.id)
                     if ($r.error) {
@@ -571,14 +575,9 @@ function Send-RemoteStatus($j, [bool]$force) {
 }
 function Finish-RemoteJob($j) {
     if (-not $j.remoteId -or -not (Test-Remote)) { return }
+    # Nothing goes to Drive on its own: the web app asks Download or Save to Drive (see Start-Action)
     $drive = $false; $folder = [string]$script:S['OutDir']
-    try {
-        $q = Get-QueueDirs
-        if ($q) {
-            foreach ($o in $j.outputs) { if (Test-Path -LiteralPath $o) { Copy-Item -LiteralPath $o -Destination (Join-Path $q.Clips ([IO.Path]::GetFileName($o))) -Force } }
-            $drive = $true; $folder = $q.Clips
-        }
-    } catch { Write-Log "copy to drive: $_" }
+    $canDrive = $false; try { $canDrive = [bool](Get-QueueDirs) } catch {}
     $outs = @()
     foreach ($o in $j.outputs) { if (Test-Path -LiteralPath $o) { $outs += [ordered]@{ name = [IO.Path]::GetFileName($o); size = [long](Get-Item -LiteralPath $o).Length } } }
     $preview = ''
@@ -590,7 +589,80 @@ function Finish-RemoteJob($j) {
             Remove-Item -LiteralPath $pv -Force
         }
     } catch {}
-    try { [void](Send-Patch $j.remoteId ([ordered]@{ status = 'done'; stage = 'Done'; progress = 100; error = ''; outputs = @($outs); preview = $preview; drive = $drive; folder = $folder })) } catch { Write-Log "done: $_" }
+    try { [void](Send-Patch $j.remoteId ([ordered]@{ status = 'done'; stage = 'Done'; progress = 100; error = ''; outputs = @($outs); preview = $preview; drive = $drive; folder = $folder; canDrive = $canDrive })) } catch { Write-Log "done: $_" }
+}
+
+# ---------------------------------------------------------------- Download / Save to Drive (asked by the web app)
+$script:Sends = New-Object System.Collections.ArrayList
+$ChunkBytes = 1MB   # small requests so slow upload lines stay under the 30 s timeout
+function Find-JobFiles([string]$remoteId) {
+    foreach ($j in $script:Jobs) { if ([string]$j.remoteId -eq $remoteId) { return @($j.outputs | Where-Object { $_ -and (Test-Path -LiteralPath $_) }) } }
+    return @()
+}
+function Set-SendState([string]$req, $obj) {
+    $json = ConvertTo-Json -InputObject $obj -Compress
+    try { return Send-Remote @('SET', ('cc:send:' + $req), $json, 'EX', '1800') } catch { Write-Log "send state: $_" }
+}
+function Start-Action($a) {
+    $req = [string]$a.req; $id = [string]$a.id
+    if (-not $req -or -not $id) { return }
+    $files = Find-JobFiles $id
+    if (-not $files.Count) {
+        # the PC may have restarted: fall back to the clip folder, by file name
+        $names = @($a.names)
+        $files = @($names | ForEach-Object { Join-Path ([string]$script:S['OutDir']) ([IO.Path]::GetFileName([string]$_)) } | Where-Object { Test-Path -LiteralPath $_ })
+    }
+    if (-not $files.Count) { [void](Set-SendState $req ([ordered]@{ status = 'error'; error = "This clip isn't on the PC any more." })); return }
+    if ([string]$a.action -eq 'drive') {
+        try {
+            $q = Get-QueueDirs
+            if (-not $q) { throw "Google Drive for desktop wasn't found on the PC." }
+            foreach ($f in $files) { Copy-Item -LiteralPath $f -Destination (Join-Path $q.Clips ([IO.Path]::GetFileName($f))) -Force }
+            [void](Send-Patch $id ([ordered]@{ drive = $true }))
+            [void](Set-SendState $req ([ordered]@{ status = 'done' }))
+            $script:tray.ShowBalloonTip(2500, $App, 'Saved to Google Drive > Crave Clipper > Clips.', [System.Windows.Forms.ToolTipIcon]::Info)
+        } catch { [void](Set-SendState $req ([ordered]@{ status = 'error'; error = [string]$_.Exception.Message })) }
+        return
+    }
+    if ([string]$a.action -eq 'send') {
+        $want = [string]$a.file
+        $f = $files | Where-Object { [IO.Path]::GetFileName($_) -eq $want } | Select-Object -First 1
+        if (-not $f) { [void](Set-SendState $req ([ordered]@{ status = 'error'; error = "That file isn't on the PC any more." })); return }
+        $len = (Get-Item -LiteralPath $f).Length
+        if ($len -gt 100MB) { [void](Set-SendState $req ([ordered]@{ status = 'error'; error = 'Too big to send (over 100 MB). Use Save to Drive.' })); return }
+        $n = [int][Math]::Ceiling($len / [double]$ChunkBytes); if ($n -lt 1) { $n = 1 }
+        [void]$script:Sends.Add(@{ req = $req; path = $f; name = [IO.Path]::GetFileName($f); size = [long]$len; chunks = $n; next = 0; task = $null; stream = $null })
+        [void](Set-SendState $req ([ordered]@{ status = 'sending'; done = 0; chunks = $n; size = [long]$len; name = [IO.Path]::GetFileName($f) }))
+    }
+}
+function Pump-Sends {
+    # one chunk at a time, from the timer, so the tray stays responsive
+    if (-not $script:Sends.Count) { return }
+    $s = $script:Sends[0]
+    try {
+        if ($s.task) {
+            if (-not $s.task.IsCompleted) { return }
+            $ok = $false; try { $ok = [int]$s.task.Result.StatusCode -eq 200 } catch {}
+            $s.task = $null
+            if (-not $ok) { throw 'The upload to the database failed.' }
+            $s.next++
+            if ($s.next -ge $s.chunks) {
+                [void](Set-SendState $s.req ([ordered]@{ status = 'ready'; done = $s.chunks; chunks = $s.chunks; size = $s.size; name = $s.name }))
+                if ($s.stream) { $s.stream.Dispose() }
+                $script:Sends.RemoveAt(0); return
+            }
+            if ($s.next % 3 -eq 0) { [void](Set-SendState $s.req ([ordered]@{ status = 'sending'; done = $s.next; chunks = $s.chunks; size = $s.size; name = $s.name })) }
+        }
+        if (-not $s.stream) { $s.stream = [IO.File]::Open($s.path, 'Open', 'Read', 'ReadWrite') }
+        $buf = New-Object byte[] ([Math]::Min([long]$ChunkBytes, $s.size - [long]$s.next * $ChunkBytes))
+        $read = 0; while ($read -lt $buf.Length) { $r = $s.stream.Read($buf, $read, $buf.Length - $read); if ($r -le 0) { break }; $read += $r }
+        $s.task = Send-Remote @('SET', ('cc:file:{0}:{1}' -f $s.req, $s.next), [Convert]::ToBase64String($buf, 0, $read), 'EX', '1800')
+    } catch {
+        Write-Log "send: $_"
+        if ($s.stream) { try { $s.stream.Dispose() } catch {} }
+        [void](Set-SendState $s.req ([ordered]@{ status = 'error'; error = [string]$_ }))
+        $script:Sends.RemoveAt(0)
+    }
 }
 
 # ---------------------------------------------------------------- tools: yt-dlp, FFmpeg, Deno
@@ -1255,6 +1327,7 @@ $timer.Add_Tick({
     try {
         Pump-Http
         Poll-Remote
+        Pump-Sends
         $script:Tick++
         if ($script:Tick % 4 -eq 0) { Update-Jobs; Check-Setup }
         if ($script:Tick % 20 -eq 0) { Poll-Queue }
