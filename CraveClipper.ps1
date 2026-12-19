@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.4.2'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.5.0'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -73,6 +73,8 @@ $Defaults = [ordered]@{
     LastToolUpdate   = ''
     Server           = ''
     WorkerKey        = ''
+    UseLocal         = $true      # cut from a copy of the video already on this PC when there is one
+    LocalDirs        = @((Join-Path $env:USERPROFILE 'Downloads'), [Environment]::GetFolderPath('MyVideos'), [Environment]::GetFolderPath('Desktop'))
 }
 
 function Load-Settings {
@@ -89,6 +91,7 @@ function Load-Settings {
         if ($root) { $s['QueueDir'] = Join-Path $root 'Crave Clipper' }
     }
     $s['Formats'] = @($s['Formats'])
+    $s['LocalDirs'] = @($s['LocalDirs'] | Where-Object { $_ })
     return $s
 }
 function Save-Settings {
@@ -161,6 +164,7 @@ function Get-JobView($j, [bool]$full = $false) {
         status = $j.status; stage = $j.stage; progress = $j.progress; error = $j.error
         outputs = @($j.outputs); created = $j.created
         thumb = $j.thumb; thumbOnly = [bool]$j.thumbOnly; thumbText = ''
+        file = [string]$j.file; localFile = [string]$j.localFile
     }
     if ($null -ne $j.thumb) { $v['thumbText'] = Format-Time $j.thumb }
     if ($full) { $v['driveFile'] = $j.driveFile; $v['remoteId'] = $j.remoteId }
@@ -181,8 +185,13 @@ function Load-Jobs {
 }
 
 function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '', [string]$remoteId = '') {
-    $url = ([string]$d.url).Trim()
-    if ($url -notmatch '^https?://') { return @{ error = 'Paste a full video link (https://...).' } }
+    $url = ([string]$d.url).Trim().Trim('"')
+    $file = ''
+    if ($d.file) { $file = ([string]$d.file).Trim().Trim('"') }
+    elseif ($url -match '^([A-Za-z]:\\|\\\\)') { $file = $url.Trim('"'); $url = '' }   # a path pasted in the link box
+    if ($file) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return @{ error = "That video isn't on the PC: $file" } }
+    } elseif ($url -notmatch '^https?://') { return @{ error = 'Paste a full video link (https://...), or the path of a video on your PC.' } }
     $thumbOnly = $false
     if ($d.thumbOnly -eq $true -or [string]$d.thumbOnly -eq '1' -or [string]$d.thumbOnly -eq 'true') { $thumbOnly = $true }
     $thumb = $null
@@ -215,14 +224,15 @@ function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '', [str
     $name = Clean-Name ([string]$d.name)
     if (-not $name) {
         $word = 'Clip'; if ($thumbOnly) { $word = 'Thumbnail' }
-        $name = Clean-Name ('{0} {1} {2}' -f $word, $vid, ((Format-Time $start) -replace ':', '.'))
+        $what = $vid; if ($file -and -not $vid) { $what = [IO.Path]::GetFileNameWithoutExtension($file); if ($what.Length -gt 60) { $what = $what.Substring(0, 60) } }
+        $name = Clean-Name ('{0} {1} {2}' -f $word, $what, ((Format-Time $start) -replace ':', '.'))
     }
 
     $id = '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), ([guid]::NewGuid().ToString('N').Substring(0, 4))
     $j = @{
         id = $id; url = $url; videoId = $vid; name = $name; start = $start; end = $end
         formats = $fmts; mode = $mode; quality = $quality; source = $source; driveFile = $driveFile
-        thumb = $thumb; thumbOnly = $thumbOnly; remoteId = $remoteId
+        thumb = $thumb; thumbOnly = $thumbOnly; remoteId = $remoteId; file = $file; localFile = ''
         status = 'queued'; stage = 'Waiting'; progress = 0; error = ''; outputs = @()
         created = (Get-Date).ToString('s')
     }
@@ -252,6 +262,8 @@ function Get-FrameArgs([string]$f, [string]$mode) {
 }
 
 function Start-Clip($j) {
+    $src = [string]$j.file; if (-not $src) { $src = [string]$j.localFile }
+    if ($src) { Start-LocalClip $j $src; return }
     $outDir = [string]$script:S['OutDir']
     if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
     $inv  = [Globalization.CultureInfo]::InvariantCulture
@@ -324,13 +336,18 @@ function Start-Clip($j) {
         }
     }
 
+    Launch-Clip $j $lines $outs $dur ('del /q {0} {1} >nul 2>nul' -f (Q $raw), (Q $tsrc))
+}
+
+function Launch-Clip($j, $lines, $outs, [double]$dur, [string]$cleanup) {
+    $ff = Q (Join-Path $BinDir 'ffmpeg.exe')
     if ($j.remoteId -and $outs.Count) {
         # a small preview picture for the web app's list (not fatal if it fails)
         $pv = Join-Path $WorkDir ($j.id + '.preview.jpg')
         $pss = ''; if ($outs[0] -like '*.mp4') { $pss = '-ss 1 ' }
         [void]$lines.Add(('{0} -y -hide_banner -loglevel error {1}-i {2} -frames:v 1 -vf "scale=360:-2" -q:v 6 {3}' -f $ff, $pss, (Q $outs[0]), (Q $pv)))
     }
-    $cleanup = 'del /q {0} {1} >nul 2>nul' -f (Q $raw), (Q $tsrc)
+    if (-not $cleanup) { $cleanup = 'rem' }
     [void]$lines.Add($cleanup)
     [void]$lines.Add('echo CRAVE_OK')
     [void]$lines.Add('exit /b 0')
@@ -350,6 +367,165 @@ function Start-Clip($j) {
     $j['log'] = $logFile
     $j['proc'] = Start-Process -FilePath $env:ComSpec -ArgumentList ('/d /s /c ""{0}" > "{1}" 2>&1"' -f $cmdPath, $logFile) -WindowStyle Hidden -PassThru
     Save-Jobs
+}
+
+# ---------------------------------------------------------------- videos already on this PC
+# Before downloading, look for the same YouTube video in Settings > folders (Downloads, Videos and
+# Desktop by default): by its 11-letter id in the file name (yt-dlp names files "Title [id].mp4"), or
+# else by its title, which yt-dlp reads without downloading anything. A match only counts if it is long
+# enough for the clip (and, for title matches, within 3 s of the YouTube length), checked with ffprobe.
+# Then FFmpeg cuts straight from that file: no download at all.
+$VideoExt = @('.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi')
+$script:LocalIndex = $null
+$script:LocalIndexAt = [datetime]::MinValue
+function Get-LocalVideos {
+    if ($script:LocalIndex -and ((Get-Date) - $script:LocalIndexAt).TotalSeconds -lt 60) { return $script:LocalIndex }
+    $skip = @(([string]$script:S['OutDir']).TrimEnd('\') + '\', $WorkDir.TrimEnd('\') + '\')
+    $seen = @{}
+    $list = New-Object System.Collections.ArrayList
+    foreach ($dir in @($script:S['LocalDirs'])) {
+        $dir = [string]$dir
+        if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        try {
+            foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Recurse -Depth 3 -ErrorAction SilentlyContinue)) {
+                if ($VideoExt -notcontains $f.Extension.ToLowerInvariant() -or $f.Length -lt 1MB -or $seen.ContainsKey($f.FullName)) { continue }
+                $mine = $false
+                foreach ($k in $skip) { if ($f.FullName.StartsWith($k, [StringComparison]::OrdinalIgnoreCase)) { $mine = $true } }
+                if ($mine) { continue }
+                $seen[$f.FullName] = $true
+                [void]$list.Add($f)
+            }
+        } catch { Write-Log "scan ${dir}: $_" }
+    }
+    $script:LocalIndex = $list; $script:LocalIndexAt = Get-Date
+    return $list
+}
+function Norm-Title([string]$t) { return [regex]::Replace(([string]$t).ToLowerInvariant(), '[^\p{L}\p{Nd}]', '') }
+function Find-LocalById([string]$vid) {
+    if (-not $vid) { return @() }
+    $re = '(^|[^A-Za-z0-9_-])' + [regex]::Escape($vid) + '($|[^A-Za-z0-9_-])'
+    return @(Get-LocalVideos | Where-Object { $_.BaseName -cmatch $re })
+}
+function Find-LocalByTitle([string]$title) {
+    $nt = Norm-Title $title
+    if ($nt.Length -lt 8) { return @() }
+    $hits = @()
+    foreach ($f in (Get-LocalVideos)) {
+        $base = [regex]::Replace($f.BaseName, '\s*[\[(][A-Za-z0-9_-]{11}[\])]\s*$', '')
+        $nf = Norm-Title $base
+        if ($nf.Length -lt 8) { continue }
+        # same title, title plus extras ("... (1080p)"), or a long title the downloader cut short
+        if ($nf -eq $nt -or $nf.Contains($nt) -or ($nf.Length -ge 20 -and $nt.StartsWith($nf))) { $hits += $f }
+    }
+    return $hits
+}
+function Get-MediaDuration([string]$path) {
+    $fp = Join-Path $BinDir 'ffprobe.exe'
+    if (-not (Test-Path -LiteralPath $fp)) { return $null }
+    try {
+        $out = & $fp -v error -show_entries format=duration -of default=nw=1:nk=1 $path 2>$null | Select-Object -First 1
+        return [double]::Parse(([string]$out).Trim(), [Globalization.CultureInfo]::InvariantCulture)
+    } catch { return $null }
+}
+function Test-LocalFits($j, [string]$path, $ytDur) {
+    $d = Get-MediaDuration $path
+    if ($null -eq $d) { return ($null -eq $ytDur) }   # can't measure it: trust an id match only
+    $need = [double]$j.end
+    if ($j.thumbOnly) { $need = [double]$j.thumb + 0.1 }
+    elseif ($null -ne $j.thumb -and [double]$j.thumb -gt $need) { $need = [double]$j.thumb + 0.1 }
+    if ($d + 0.5 -lt $need) { return $false }
+    if ($null -ne $ytDur -and [math]::Abs($d - [double]$ytDur) -gt 3) { return $false }
+    return $true
+}
+function Use-Local($j, [string]$path) {
+    $j['localFile'] = $path
+    Write-Log ('job {0}: using the copy on this PC: {1}' -f $j.id, $path)
+}
+function Begin-Job($j) {
+    if ($j.file -or $j.localFile -or -not $script:S['UseLocal'] -or -not $j.url) { Start-Clip $j; return }
+    foreach ($f in (Find-LocalById $j.videoId)) { if (Test-LocalFits $j $f.FullName $null) { Use-Local $j $f.FullName; Start-Clip $j; return } }
+    if ($j.lookedUp -or -not (Get-LocalVideos).Count) { Start-Clip $j; return }
+    # no id match: ask YouTube for the title and length (no download) and match on those
+    $out = Join-Path $WorkDir ($j.id + '.title.txt')
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    if (($env:PATH -split ';') -notcontains $BinDir) { $env:PATH = $BinDir + ';' + $env:PATH }   # yt-dlp needs deno.exe
+    $ya = '--skip-download --no-playlist --no-warnings --ignore-config '
+    if ($script:S['Cookies']) { $ya += '--cookies-from-browser ' + [string]$script:S['Cookies'] + ' ' }
+    $ya += '--print-to-file "%(duration)s|%(title)s" "{0}" "{1}"' -f $out, $j.url
+    $j['lookupProc'] = Start-Process -FilePath (Join-Path $BinDir 'yt-dlp.exe') -ArgumentList $ya -WindowStyle Hidden -PassThru
+    $j['lookupFile'] = $out
+    $j['lookupAt'] = Get-Date
+    $j.status = 'running'; $j.stage = 'Looking for it on your PC'; $j.progress = 0; $j.error = ''
+    Send-RemoteStatus $j $true
+}
+function Update-Lookup($j) {
+    $p = $j.lookupProc
+    if ($j.cancelRequested) {
+        try { if (-not $p.HasExited) { $p.Kill() } } catch {}
+        $j.lookupProc = $null
+        $j.status = 'error'; $j.stage = 'Cancelled'; $j.error = 'Cancelled in the web app'
+        Save-Jobs; return
+    }
+    Send-RemoteStatus $j $false
+    if (-not $p.HasExited -and ((Get-Date) - $j.lookupAt).TotalSeconds -lt 45) { return }
+    try { if (-not $p.HasExited) { $p.Kill() } } catch {}
+    $j.lookupProc = $null; $j['lookedUp'] = $true
+    $title = ''; $ytDur = $null
+    try {
+        if (Test-Path -LiteralPath $j.lookupFile) {
+            $line = @([IO.File]::ReadAllLines($j.lookupFile, [Text.Encoding]::UTF8) | Where-Object { $_.Trim() })[0]
+            $bar = $line.IndexOf('|')
+            if ($bar -gt 0) {
+                $title = $line.Substring($bar + 1).Trim()
+                $n = 0.0
+                if ([double]::TryParse($line.Substring(0, $bar), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$n)) { $ytDur = $n }
+            }
+            Remove-Item -LiteralPath $j.lookupFile -Force -ErrorAction SilentlyContinue
+        }
+    } catch { Write-Log "lookup: $_" }
+    try {
+        if ($title) { foreach ($f in (Find-LocalByTitle $title)) { if (Test-LocalFits $j $f.FullName $ytDur) { Use-Local $j $f.FullName; break } } }
+        Start-Clip $j
+    } catch { $j.status = 'error'; $j.error = "Couldn't start: $_"; Write-Log "start: $_"; Finish-DriveJob $j $false; Send-RemoteStatus $j $true; Save-Jobs }
+}
+function Start-LocalClip($j, [string]$src) {
+    if (-not (Test-Path -LiteralPath $src)) { throw "The video on the PC is gone: $src" }
+    $outDir = [string]$script:S['OutDir']
+    if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $ff  = Q (Join-Path $BinDir 'ffmpeg.exe')
+    $dur = $j.end - $j.start
+    $qk = [string]$j.quality; if (-not $QualityInfo.Contains($qk)) { $qk = '1080' }
+    $qi = $QualityInfo[$qk]
+    $enc = '{0} -pix_fmt yuv420p -c:a aac -b:a {1} -movflags +faststart -sn -dn' -f $qi.Enc, $qi.Audio
+    $script:Reserved.Clear()
+    $outs = @()
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add('@echo off')
+    [void]$lines.Add('chcp 65001 >nul')
+    if ($null -ne $j.thumb) {
+        [void]$lines.Add('echo STAGE Saving the thumbnail from your PC copy')
+        foreach ($f in $j.formats) {
+            $out = Get-FreePath $outDir ($j.name + ' thumb' + $FormatInfo[$f].Suffix) '.jpg'
+            $outs += $out
+            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -ss {1} -i {2} {3} -frames:v 1 -q:v 2 {4}' -f $ff, ([double]$j.thumb).ToString('0.###', $inv), (Q $src), (Get-FrameArgs $f $j.mode), (Q $out)))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+        }
+    }
+    if (-not $j.thumbOnly) {
+        foreach ($f in $j.formats) {
+            $fi = $FormatInfo[$f]
+            $out = Get-FreePath $outDir ($j.name + $fi.Suffix) '.mp4'
+            $outs += $out
+            $fa = Get-FrameArgs $f $j.mode
+            if ($fa -like '-filter_complex*') { $fa += ' -map 0:a:0?' }
+            elseif (-not $fa -and $qk -match '^\d+$') { $fa = "-vf ""scale=-2:'min(ih,$qk)'""" }   # 16:9: no bigger than the chosen quality
+            [void]$lines.Add(('echo STAGE Saving {0} from your PC copy' -f $fi.Label))
+            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -stats -ss {1} -i {2} -t {3} {4} {5} {6}' -f $ff, ([double]$j.start).ToString('0.###', $inv), (Q $src), $dur.ToString('0.###', $inv), $fa, $enc, (Q $out)))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+        }
+    }
+    Launch-Clip $j $lines $outs $dur ''
 }
 
 function Read-Tail([string]$path) {
@@ -424,13 +600,14 @@ function Update-Jobs {
     $running = $null
     foreach ($j in $script:Jobs) { if ($j.status -eq 'running') { $running = $j; break } }
     if ($running) {
-        if ($running.proc) { Update-Running $running } else { $running.status = 'queued' }
+        if ($running.lookupProc) { Update-Lookup $running }
+        elseif ($running.proc) { Update-Running $running } else { $running.status = 'queued' }
         return
     }
     if (-not $script:Ready) { return }
     foreach ($j in $script:Jobs) {
         if ($j.status -eq 'queued') {
-            try { Start-Clip $j } catch { $j.status = 'error'; $j.error = "Couldn't start: $_"; Write-Log "start: $_"; Finish-DriveJob $j $false; Send-RemoteStatus $j $true; Save-Jobs }
+            try { Begin-Job $j } catch { $j.status = 'error'; $j.error = "Couldn't start: $_"; Write-Log "start: $_"; Finish-DriveJob $j $false; Send-RemoteStatus $j $true; Save-Jobs }
             return
         }
     }
@@ -607,7 +784,7 @@ function Finish-RemoteJob($j) {
             Remove-Item -LiteralPath $pv -Force
         }
     } catch {}
-    try { [void](Send-Patch $j.remoteId ([ordered]@{ status = 'done'; stage = 'Done'; progress = 100; error = ''; outputs = @($outs); preview = $preview; drive = $drive; folder = $folder; canDrive = $canDrive })) } catch { Write-Log "done: $_" }
+    try { [void](Send-Patch $j.remoteId ([ordered]@{ status = 'done'; stage = 'Done'; progress = 100; error = ''; outputs = @($outs); preview = $preview; fromPc = [IO.Path]::GetFileName([string]$(if ($j.file) { $j.file } else { $j.localFile })); drive = $drive; folder = $folder; canDrive = $canDrive })) } catch { Write-Log "done: $_" }
 }
 
 # ---------------------------------------------------------------- Download / Save to Drive (asked by the web app)
@@ -858,7 +1035,7 @@ dialog::backdrop{background:#000a}
   <div class="grid">
     <div class="card">
       <label for="url">YouTube link</label>
-      <input type="text" id="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off">
+      <input type="text" id="url" placeholder="YouTube link, or a video on this PC (C:\...\video.mp4)" autocomplete="off">
       <div class="row" id="clipTimes">
         <div><label for="start">Start</label><div class="tin"><input type="text" id="start" placeholder="17:20"><button class="btn small" data-set="start" title="Use the preview's current time">Now</button></div></div>
         <div><label for="end">End</label><div class="tin"><input type="text" id="end" placeholder="18:45"><button class="btn small" data-set="end" title="Use the preview's current time">Now</button></div></div>
@@ -905,7 +1082,7 @@ dialog::backdrop{background:#000a}
     </div>
     <div class="card">
       <label>Preview</label>
-      <div class="preview" id="preview"><div id="pvMsg">Paste a YouTube link to preview the moment</div><div id="player" hidden></div></div>
+      <div class="preview" id="preview"><div id="pvMsg">Paste a YouTube link to preview the moment.<br>Videos from your PC have no preview here: type the times.</div><div id="player" hidden></div></div>
       <div class="len" id="len"></div>
       <div class="field"><button class="btn small" id="replay">Replay the clip</button></div>
     </div>
@@ -923,6 +1100,9 @@ dialog::backdrop{background:#000a}
   <div class="field"><label for="sCookies">Use browser sign-in</label>
     <select id="sCookies"><option value="">Off</option><option value="edge">Edge</option><option value="firefox">Firefox</option><option value="chrome">Chrome</option><option value="brave">Brave</option></select>
     <div class="hint">Only needed if YouTube says "Sign in to confirm you're not a bot". Edge works best on Windows.</div></div>
+  <label class="check"><input type="checkbox" id="sLocal"> Use videos already on this PC</label>
+  <div class="field"><label for="sDirs">Look for them in</label><textarea id="sDirs" rows="3" style="width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px 12px;font:500 14px inherit;font-family:inherit;resize:vertical"></textarea>
+    <div class="hint">One folder per line (subfolders too). Before downloading, Crave Clipper looks here for the same YouTube video, by its id or title in the file name, and cuts that copy instead.</div></div>
   <label class="check"><input type="checkbox" id="sStartup"> Start with Windows</label>
   <div class="field" style="display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap">
     <button class="btn" id="updTools">Update yt-dlp now</button>
@@ -994,7 +1174,7 @@ $('#thumbOnly').onchange=()=>{$('#clipTimes').classList.toggle('dim',$('#thumbOn
 async function submit(){
   $('#err').textContent='';
   const body={url:$('#url').value.trim(),start:$('#start').value.trim(),end:$('#end').value.trim(),thumb:$('#thumb').value.trim(),thumbOnly:$('#thumbOnly').checked,name:$('#name').value.trim(),formats:[...fmts],mode,quality};
-  if(!body.url){$('#err').textContent='Paste a YouTube link first.';return}
+  if(!body.url){$('#err').textContent='Paste a YouTube link (or the path of a video on this PC) first.';return}
   if(body.thumb&&secs(body.thumb)==null){$('#err').textContent='The thumbnail time must look like 17:45 or 1:02:05.';return}
   if(body.thumbOnly){if(!body.thumb){$('#err').textContent='Pick a time for the thumbnail.';return}}
   else{
@@ -1076,9 +1256,9 @@ function prefill(){
 }
 
 $('#openFolder').onclick=()=>api('/api/open',{}).catch(x=>alert(x.message));
-$('#openSettings').onclick=()=>{const s=state.settings;$('#sOut').value=s.OutDir||'';$('#sQueue').value=s.QueueDir||'';$('#sCookies').value=s.Cookies||'';$('#sStartup').checked=!!s.StartWithWindows;$('#settings').showModal()};
+$('#openSettings').onclick=()=>{const s=state.settings;$('#sOut').value=s.OutDir||'';$('#sQueue').value=s.QueueDir||'';$('#sCookies').value=s.Cookies||'';$('#sStartup').checked=!!s.StartWithWindows;$('#sLocal').checked=s.UseLocal!==false;$('#sDirs').value=[].concat(s.LocalDirs||[]).join('\n');$('#settings').showModal()};
 $('#sCancel').onclick=()=>$('#settings').close();
-$('#sSave').onclick=async()=>{try{await api('/api/settings',{OutDir:$('#sOut').value.trim(),QueueDir:$('#sQueue').value.trim(),Cookies:$('#sCookies').value,StartWithWindows:$('#sStartup').checked,Formats:[...fmts],Mode:mode});$('#settings').close();refresh()}catch(x){alert(x.message)}};
+$('#sSave').onclick=async()=>{try{await api('/api/settings',{OutDir:$('#sOut').value.trim(),QueueDir:$('#sQueue').value.trim(),Cookies:$('#sCookies').value,StartWithWindows:$('#sStartup').checked,UseLocal:$('#sLocal').checked,LocalDirs:$('#sDirs').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),Formats:[...fmts],Mode:mode});$('#settings').close();refresh()}catch(x){alert(x.message)}};
 $('#updTools').onclick=async()=>{try{await api('/api/update-tools');alert('Updating yt-dlp in the background.')}catch(x){alert(x.message)}};
 
 refresh();setInterval(refresh,1000);
@@ -1146,7 +1326,7 @@ function Handle-Request($ctx) {
             }
             '/api/retry' {
                 $j = Find-Job ([string]$d.id)
-                if ($j -and $j.status -eq 'error') { $j.status = 'queued'; $j.stage = 'Waiting'; $j.error = ''; $j.progress = 0; Save-Jobs }
+                if ($j -and $j.status -eq 'error') { $j.status = 'queued'; $j.stage = 'Waiting'; $j.error = ''; $j.progress = 0; $j['localFile'] = ''; $j['lookedUp'] = $false; Save-Jobs }
                 Send-Json $ctx @{ ok = $true }
             }
             '/api/remove' {
@@ -1162,6 +1342,8 @@ function Handle-Request($ctx) {
                 if ($d.OutDir) { $script:S['OutDir'] = [string]$d.OutDir }
                 if ($null -ne $d.QueueDir) { $script:S['QueueDir'] = [string]$d.QueueDir }
                 if ($null -ne $d.Cookies) { $script:S['Cookies'] = [string]$d.Cookies }
+                if ($null -ne $d.UseLocal) { $script:S['UseLocal'] = [bool]$d.UseLocal }
+                if ($null -ne $d.LocalDirs) { $script:S['LocalDirs'] = @(@($d.LocalDirs) | ForEach-Object { ([string]$_).Trim().Trim('"') } | Where-Object { $_ }); $script:LocalIndex = $null }
                 if ($d.Formats) { $script:S['Formats'] = @($d.Formats) }
                 if ($d.Mode -eq 'fit' -or $d.Mode -eq 'crop') { $script:S['Mode'] = [string]$d.Mode }
                 if ($null -ne $d.StartWithWindows) { $script:S['StartWithWindows'] = [bool]$d.StartWithWindows; Set-Startup ([bool]$d.StartWithWindows) }

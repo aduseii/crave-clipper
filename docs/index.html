@@ -109,7 +109,7 @@ input[type=password]:focus{border-color:var(--a2)}
   <div class="grid">
     <div class="card">
       <label for="url">YouTube link</label>
-      <input type="text" id="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" inputmode="url">
+      <input type="text" id="url" placeholder="YouTube link, or a video on your PC (C:\...\video.mp4)" autocomplete="off">
       <div class="row" id="clipTimes">
         <div><label for="start">Start</label><div class="tin"><input type="text" id="start" placeholder="17:20" inputmode="decimal"><button class="btn small" data-set="start" title="Use the preview's current time">Now</button></div></div>
         <div><label for="end">End</label><div class="tin"><input type="text" id="end" placeholder="18:45" inputmode="decimal"><button class="btn small" data-set="end" title="Use the preview's current time">Now</button></div></div>
@@ -156,7 +156,7 @@ input[type=password]:focus{border-color:var(--a2)}
     </div>
     <div class="card">
       <label>Preview</label>
-      <div class="preview" id="preview"><div id="pvMsg">Paste a YouTube link to preview the moment</div><div id="player" hidden></div></div>
+      <div class="preview" id="preview"><div id="pvMsg">Paste a YouTube link to preview the moment.<br>Videos from your PC have no preview here: type the times.</div><div id="player" hidden></div></div>
       <div class="len" id="len"></div>
       <div class="field"><button class="btn small" id="replay">Replay the clip</button></div>
     </div>

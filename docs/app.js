@@ -12,7 +12,7 @@
 //   cc:send:<req> {status: sending|ready|done|error, done, chunks, size, name, error}
 //   cc:file:<req>:<n> base64 piece n of the file
 const DB_URL = 'https://careful-flounder-197339.upstash.io';
-const VERSION = '1.4.1';
+const VERSION = '1.5.0';
 const PC_NEEDS = '1.4.0';   // Download, Save to Drive and quality need this on the PC
 const older = (a, b) => { a = String(a || '0').split('.').map(Number); b = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
 const OLD_PC = 'Your PC is running an older Crave Clipper, so it can\'t do this yet. On the PC, right-click the Crave Clipper tray icon and choose Check for updates (or close and reopen it).';
@@ -123,8 +123,9 @@ $('#thumbShow').onclick = () => { const id = vid($('#url').value), t = secs($('#
 $('#thumbOnly').onchange = () => { $('#clipTimes').classList.toggle('dim', $('#thumbOnly').checked); lenText(); };
 
 function makeJob(d) {
-  const url = String(d.url || '').trim();
-  if (!/^https?:\/\//.test(url)) throw new Error('Paste a full video link (https://...).');
+  let url = String(d.url || '').trim().replace(/^"|"$/g, ''), file = '';
+  if (/^([A-Za-z]:\\|\\\\)/.test(url)) { file = url; url = ''; }   // a video on the PC, by its path
+  else if (!/^https?:\/\//.test(url)) throw new Error('Paste a full video link (https://...), or the path of a video on your PC.');
   let thumb = null;
   if (d.thumb) { thumb = secs(d.thumb); if (thumb == null) throw new Error('The thumbnail time must look like 17:45 or 1:02:05.'); }
   let start, end;
@@ -135,9 +136,10 @@ function makeJob(d) {
   if (end - start > 1800) throw new Error('Clips can be up to 30 minutes long.');
   const formats = d.formats.length ? d.formats : ['16x9', '4x5'];
   const videoId = vid(url);
-  const name = cleanName(d.name) || cleanName(`${d.thumbOnly ? 'Thumbnail' : 'Clip'} ${videoId} ${fmt(start).replace(/:/g, '.')}`);
+  const what = videoId || (file ? file.split('\\').pop().replace(/\.[^.]+$/, '').slice(0, 60) : '');
+  const name = cleanName(d.name) || cleanName(`${d.thumbOnly ? 'Thumbnail' : 'Clip'} ${what} ${fmt(start).replace(/:/g, '.')}`);
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  return { id, url, videoId, name, start, end, thumb, thumbOnly: !!d.thumbOnly, formats, mode: d.mode === 'crop' ? 'crop' : 'fit', quality: QUALITIES[d.quality] ? String(d.quality) : '1080', status: 'queued', stage: 'Waiting for your PC', progress: 0, error: '', outputs: [], created: Date.now(), updated: Date.now() };
+  return { id, url, file, videoId, name, start, end, thumb, thumbOnly: !!d.thumbOnly, formats, mode: d.mode === 'crop' ? 'crop' : 'fit', quality: QUALITIES[d.quality] ? String(d.quality) : '1080', status: 'queued', stage: 'Waiting for your PC', progress: 0, error: '', outputs: [], created: Date.now(), updated: Date.now() };
 }
 
 async function submit() {
@@ -173,7 +175,7 @@ function renderJobs() {
     const outs = arr(j.outputs);
     const img = st === 'done' && j.preview ? '<div class="thumbs"><img src="' + esc(j.preview) + '" alt=""></div>' : '';
     const files = st === 'done' && outs.length ? '<div class="files">' + outs.map(o => '<div><b>' + esc(o.name) + '</b> ' + esc(mb(o.size)) + '</div>').join('') +
-      '<div style="margin-top:4px">' + (j.drive ? 'Saved in Google Drive &rsaquo; Crave Clipper &rsaquo; Clips, and on your PC.' : 'On your PC in ' + esc(j.folder || 'Videos\\Sitcom Crave Clips') + '.') + '</div></div>' : '';
+      (j.fromPc ? '<div style="margin-top:4px">Cut from your copy on the PC: ' + esc(j.fromPc) + ' (no download).</div>' : '') + '<div style="margin-top:4px">' + (j.drive ? 'Saved in Google Drive &rsaquo; Crave Clipper &rsaquo; Clips, and on your PC.' : 'On your PC in ' + esc(j.folder || 'Videos\\Sitcom Crave Clips') + '.') + '</div></div>' : '';
     const ask = st === 'done' && outs.length ? '<div class="ask">' + (j.drive ? 'Download a file, or open it in Drive:' : 'Download it, or save it to Drive?') + '</div><div class="outs">' +
       outs.map(o => { const k = j.id + '|' + o.name, d = dl[k]; return d && d.ready ? '<button class="btn small primary" data-save="' + esc(k) + '">Save ' + esc(outLabel(o)) + '</button>' :
         '<button class="btn small dl" data-get="' + esc(k) + '"' + (d ? ' disabled' : '') + '>' + (d ? esc(d.msg) : 'Download ' + esc(outLabel(o))) + '</button>'; }).join('') +
@@ -284,7 +286,7 @@ $('#jobs').addEventListener('click', async e => {
     }
     if (b.dataset.load) {
       const j = state.jobs.find(x => x.id === b.dataset.load);
-      if (j) { $('#url').value = j.url; $('#start').value = fmt(j.start); $('#end').value = fmt(j.end); $('#name').value = j.name; $('#thumb').value = j.thumb != null ? fmt(j.thumb) : ''; $('#thumbOnly').checked = !!j.thumbOnly; $('#thumbOnly').onchange(); fmts = new Set(arr(j.formats)); mode = j.mode; quality = j.quality || '1080'; setChips(); preview(false); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+      if (j) { $('#url').value = j.url || j.file || ''; $('#start').value = fmt(j.start); $('#end').value = fmt(j.end); $('#name').value = j.name; $('#thumb').value = j.thumb != null ? fmt(j.thumb) : ''; $('#thumbOnly').checked = !!j.thumbOnly; $('#thumbOnly').onchange(); fmts = new Set(arr(j.formats)); mode = j.mode; quality = j.quality || '1080'; setChips(); preview(false); window.scrollTo({ top: 0, behavior: 'smooth' }); }
     }
     await refresh();
   } catch (x) { alert(x.message); }

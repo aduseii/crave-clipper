@@ -43,6 +43,21 @@ The PC app also has its own local page at **http://localhost:8765** that works w
 - **Now** buttons fill a time from wherever the preview is paused.
 - Clips save to `Videos\Sitcom Crave Clips` as H.264 MP4s that Instagram, X and TikTok accept.
 
+## Videos already on your PC
+- Paste a YouTube link as usual. Before downloading, the PC looks for the same video in your
+  **Downloads**, **Videos** and **Desktop** folders (and their subfolders). It matches by the video's
+  11-letter id in the file name (yt-dlp saves files as `Title [id].mp4`) or by its title. A title
+  match also has to be within 3 seconds of the YouTube video's length.
+- If it finds one, FFmpeg cuts straight from that file: no download, and the clip ends exactly on time.
+  The web app then says "Cut from your copy on the PC: ...". If not, it downloads as before.
+- You can also paste a file path instead of a link (`C:\Users\you\Downloads\video.mp4`). There's no
+  preview for these, so type the times.
+- Turn it off, or change the folders, on the PC page (http://localhost:8765) under **Settings**.
+- For other AIs: `Begin-Job` (id match, then a `yt-dlp --skip-download --print-to-file` title lookup in
+  `Update-Lookup`), `Find-LocalById` / `Find-LocalByTitle`, `Test-LocalFits` (ffprobe length check) and
+  `Start-LocalClip`. Jobs can carry `"file": "C:\\path\\video.mp4"` in place of `url` (web app, Drive queue
+  and local page alike). Settings: `UseLocal`, `LocalDirs`.
+
 ## Thumbnails
 - Type a time in **Thumbnail at**, or pause the preview on the frame you want and press **Now**.
   **Show frame** jumps the preview to that moment so you can check it.
