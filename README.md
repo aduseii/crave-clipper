@@ -80,7 +80,7 @@ choose **Edge** (sign in to YouTube in Edge once), Save, and press **Retry**.
 yt-dlp updates itself daily; **Update yt-dlp now** (tray menu or Settings) forces it.
 
 ## Updates
-Crave Clipper updates itself from this repo: it checks 20 seconds after starting and every 6 hours.
+Crave Clipper updates itself from this repo: it checks 20 seconds after starting and every 30 minutes.
 To ship an update, push a new `CraveClipper.ps1` with a higher `$Version`.
 
 Settings, job history and `error.log`: `%APPDATA%\CraveClipper`. Uninstall with **Uninstall.bat**

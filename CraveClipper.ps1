@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.4.2'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.4.3'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -92,7 +92,7 @@ function Load-Settings {
     return $s
 }
 function Save-Settings {
-    try { [IO.File]::WriteAllText($SettingsPath, ($script:S | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false)) } catch { Write-Log "save settings: $_" }
+    try { [IO.File]::WriteAllText($SettingsPath, (ConvertTo-CcJson -Value $script:S), (New-Object Text.UTF8Encoding $false)) } catch { Write-Log "save settings: $_" }
 }
 $script:S = Load-Settings
 
@@ -132,6 +132,90 @@ function Get-FreePath([string]$dir, [string]$base, [string]$ext) {
     return $p
 }
 function Q([string]$s) { return '"' + $s.Replace('%', '%%') + '"' }
+
+# Windows PowerShell 5.1 ConvertTo-Json turns a one-item array into a single value.
+# A clip with one file then loses its file list: the web app shows no Download button,
+# and this PC's page stops drawing the list. This writer keeps one-item arrays as arrays.
+function ConvertTo-CcJson([object]$Value, [int]$Depth = 8) {
+    $sb = New-Object System.Text.StringBuilder
+    Write-CcJsonValue $sb $Value $Depth
+    return $sb.ToString()
+}
+function Write-CcJsonString([System.Text.StringBuilder]$sb, [string]$s) {
+    [void]$sb.Append('"')
+    foreach ($ch in $s.ToCharArray()) {
+        $c = [int]$ch
+        if ($c -eq 34) { [void]$sb.Append('\"') }
+        elseif ($c -eq 92) { [void]$sb.Append('\\') }
+        elseif ($c -eq 8) { [void]$sb.Append('\b') }
+        elseif ($c -eq 9) { [void]$sb.Append('\t') }
+        elseif ($c -eq 10) { [void]$sb.Append('\n') }
+        elseif ($c -eq 12) { [void]$sb.Append('\f') }
+        elseif ($c -eq 13) { [void]$sb.Append('\r') }
+        elseif ($c -lt 32) { [void]$sb.Append(('\u{0:x4}' -f $c)) }
+        else { [void]$sb.Append([string]$ch) }
+    }
+    [void]$sb.Append('"')
+}
+function Write-CcJsonNumber([System.Text.StringBuilder]$sb, $n) {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    if ($n -is [double] -or $n -is [single]) {
+        $d = [double]$n
+        if ([double]::IsNaN($d) -or [double]::IsInfinity($d)) { [void]$sb.Append('null'); return }
+        [void]$sb.Append($d.ToString('R', $inv))
+        return
+    }
+    if ($n -is [decimal]) { [void]$sb.Append($n.ToString($inv)); return }
+    [void]$sb.Append([Convert]::ToString($n, $inv))
+}
+function Write-CcJsonValue([System.Text.StringBuilder]$sb, $Value, [int]$Depth) {
+    if ($null -eq $Value) { [void]$sb.Append('null'); return }
+    if ($Value -is [string]) { Write-CcJsonString $sb $Value; return }
+    if ($Value -is [bool]) { [void]$sb.Append($(if ($Value) { 'true' } else { 'false' })); return }
+    if ($Value -is [datetime]) { Write-CcJsonString $sb ($Value.ToString('s')); return }
+    if ($Value -is [byte] -or $Value -is [int16] -or $Value -is [uint16] -or $Value -is [int] -or $Value -is [uint32] -or $Value -is [long] -or $Value -is [uint64] -or $Value -is [decimal] -or $Value -is [single] -or $Value -is [double]) {
+        Write-CcJsonNumber $sb $Value; return
+    }
+    if ($Depth -le 0) { [void]$sb.Append('null'); return }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        [void]$sb.Append('{')
+        $first = $true
+        foreach ($p in $Value.PSObject.Properties) {
+            if (-not $first) { [void]$sb.Append(',') }
+            $first = $false
+            Write-CcJsonString $sb $p.Name
+            [void]$sb.Append(':')
+            Write-CcJsonValue $sb $p.Value ($Depth - 1)
+        }
+        [void]$sb.Append('}')
+        return
+    }
+    if ($Value -is [System.Collections.IDictionary]) {
+        [void]$sb.Append('{')
+        $first = $true
+        foreach ($k in @($Value.Keys)) {
+            if (-not $first) { [void]$sb.Append(',') }
+            $first = $false
+            Write-CcJsonString $sb ([string]$k)
+            [void]$sb.Append(':')
+            Write-CcJsonValue $sb $Value[$k] ($Depth - 1)
+        }
+        [void]$sb.Append('}')
+        return
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        [void]$sb.Append('[')
+        $first = $true
+        foreach ($item in $Value) {
+            if (-not $first) { [void]$sb.Append(',') }
+            $first = $false
+            Write-CcJsonValue $sb $item ($Depth - 1)
+        }
+        [void]$sb.Append(']')
+        return
+    }
+    Write-CcJsonString $sb ([string]$Value)
+}
 function Test-Ready {
     foreach ($f in 'yt-dlp.exe', 'ffmpeg.exe', 'deno.exe') { if (-not (Test-Path -LiteralPath (Join-Path $BinDir $f))) { return $false } }
     return $true
@@ -150,7 +234,7 @@ $script:Jobs = New-Object System.Collections.ArrayList
 function Save-Jobs {
     try {
         $keep = @($script:Jobs | Select-Object -Last 40 | ForEach-Object { Get-JobView $_ $true })
-        [IO.File]::WriteAllText($JobsPath, (ConvertTo-Json -InputObject $keep -Depth 5), (New-Object Text.UTF8Encoding $false))
+        [IO.File]::WriteAllText($JobsPath, (ConvertTo-CcJson -Value $keep), (New-Object Text.UTF8Encoding $false))
     } catch { Write-Log "save jobs: $_" }
 }
 function Get-JobView($j, [bool]$full = $false) {
@@ -522,7 +606,7 @@ function Test-Remote { return [bool]($script:S['Server'] -and $script:S['WorkerK
 function Send-Remote([string[]]$cmd) {
     $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, ([string]$script:S['Server']).TrimEnd('/'))
     [void]$req.Headers.TryAddWithoutValidation('Authorization', 'Bearer ' + [string]$script:S['WorkerKey'])
-    $json = ConvertTo-Json -InputObject @($cmd) -Compress
+    $json = ConvertTo-CcJson -Value @($cmd)
     $req.Content = New-Object System.Net.Http.StringContent($json, [Text.Encoding]::UTF8, 'application/json')
     return $script:Http.SendAsync($req)
 }
@@ -569,11 +653,11 @@ function Poll-Remote {
     $busy = $false
     foreach ($j in $script:Jobs) { if ($j.status -eq 'running') { $busy = $true } }
     $now = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
-    $info = ConvertTo-Json -InputObject ([ordered]@{ lastSeen = $now; version = $Version; ready = [bool]$script:Ready; busy = $busy }) -Compress
+    $info = ConvertTo-CcJson -Value ([ordered]@{ lastSeen = $now; version = $Version; ready = [bool]$script:Ready; busy = $busy })
     try { $script:PollTask = Send-Remote @('EVAL', $LuaNext, '0', $info) } catch { Write-Log "poll: $_"; $script:NextPoll = (Get-Date).AddSeconds(30) }
 }
 function Send-Patch([string]$id, $patch) {
-    $json = ConvertTo-Json -InputObject $patch -Depth 5 -Compress
+    $json = ConvertTo-CcJson -Value $patch
     return Send-Remote @('EVAL', $LuaPatch, '0', $id, $json)
 }
 function Send-RemoteStatus($j, [bool]$force) {
@@ -618,7 +702,7 @@ function Find-JobFiles([string]$remoteId) {
     return @()
 }
 function Set-SendState([string]$req, $obj) {
-    $json = ConvertTo-Json -InputObject $obj -Compress
+    $json = ConvertTo-CcJson -Value $obj
     try { return Send-Remote @('SET', ('cc:send:' + $req), $json, 'EX', '1800') } catch { Write-Log "send state: $_" }
 }
 function Start-Action($a) {
@@ -939,6 +1023,7 @@ function vid(u){const m=(u||'').match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/
 function secs(t){t=(t||'').trim();if(!/^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(t))return null;return t.split(':').reduce((a,p)=>a*60+parseFloat(p),0)}
 function fmt(s){s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function asArr(v){if(Array.isArray(v))return v;if(v&&typeof v==='object')return Object.keys(v).length?[v]:[];if(v==null||v==='')return [];return [v]}
 async function api(path, body){const r=await fetch(path,{method:'POST',headers:H,body:JSON.stringify(body||{})});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Request failed');return j}
 
 function setChips(){
@@ -1009,13 +1094,13 @@ async function submit(){
 $('#go').onclick=submit;
 
 function renderJobs(){
-  const box=$('#jobs'), jobs=(state.jobs||[]).slice().reverse();
+  const box=$('#jobs'), jobs=asArr(state.jobs).slice().reverse();
   if(!jobs.length){box.innerHTML='<div class="empty">No clips yet. Paste a link above, or click a Crave Clipper link from Claude.</div>';return}
   box.innerHTML=jobs.map(j=>{
     const st=j.status, label={queued:'Waiting',running:'Clipping',done:'Done',error:'Failed'}[st]||st;
-    const outs=(j.outputs||[]).map((o,i)=>{const r=(o.match(/ (4x5|9x16)(?: \(\d+\))?\.(mp4|jpg)$/)||[,'16x9'])[1].replace('x',':');return '<button class="btn small" data-open="'+esc(j.id)+'" data-i="'+i+'">Show '+(o.endsWith('.jpg')?'thumbnail '+r:r+' video')+'</button>'}).join('');
+    const outs=asArr(j.outputs).map((o,i)=>{const r=(o.match(/ (4x5|9x16)(?: \(\d+\))?\.(mp4|jpg)$/)||[,'16x9'])[1].replace('x',':');return '<button class="btn small" data-open="'+esc(j.id)+'" data-i="'+i+'">Show '+(o.endsWith('.jpg')?'thumbnail '+r:r+' video')+'</button>'}).join('');
     return '<div class="job"><div class="jtop"><span class="jname">'+esc(j.name)+'</span><span class="pill '+st+'">'+label+'</span></div>'+
-      '<div class="jmeta">'+(j.thumbOnly?'Thumbnail only':esc(j.startText)+' to '+esc(j.endText))+(j.thumbText&&!j.thumbOnly?' &middot; thumbnail at '+esc(j.thumbText):'')+(j.thumbOnly?' at '+esc(j.thumbText):'')+' &middot; '+(j.formats||[]).map(f=>f.replace('x',':')).join(', ')+(j.source==='drive'?' &middot; from Drive':j.source==='web'?' &middot; from the web app':'')+(st==='running'?' &middot; '+esc(j.stage):'')+'</div>'+
+      '<div class="jmeta">'+(j.thumbOnly?'Thumbnail only':esc(j.startText)+' to '+esc(j.endText))+(j.thumbText&&!j.thumbOnly?' &middot; thumbnail at '+esc(j.thumbText):'')+(j.thumbOnly?' at '+esc(j.thumbText):'')+' &middot; '+asArr(j.formats).map(f=>f.replace('x',':')).join(', ')+(j.source==='drive'?' &middot; from Drive':j.source==='web'?' &middot; from the web app':'')+(st==='running'?' &middot; '+esc(j.stage):'')+'</div>'+
       (st==='running'?'<div class="bar"><i style="width:'+(j.progress||2)+'%"></i></div>':'')+
       (st==='error'?'<div class="jerr">'+esc(j.error)+'</div>':'')+
       '<div class="outs">'+(st==='done'?outs:'')+
@@ -1030,7 +1115,7 @@ $('#jobs').addEventListener('click',async e=>{
     if(b.dataset.open)await api('/api/open',{id:b.dataset.open,i:+b.dataset.i});
     if(b.dataset.retry)await api('/api/retry',{id:b.dataset.retry});
     if(b.dataset.remove)await api('/api/remove',{id:b.dataset.remove});
-    if(b.dataset.load){const j=state.jobs.find(x=>x.id===b.dataset.load);if(j){$('#url').value=j.url;$('#start').value=j.startText;$('#end').value=j.endText;$('#name').value=j.name;$('#thumb').value=j.thumbText||'';$('#thumbOnly').checked=!!j.thumbOnly;$('#thumbOnly').onchange();fmts=new Set(j.formats);mode=j.mode;quality=j.quality||'1080';setChips();preview(false);window.scrollTo({top:0,behavior:'smooth'})}}
+    if(b.dataset.load){const j=asArr(state.jobs).find(x=>x.id===b.dataset.load);if(j){$('#url').value=j.url;$('#start').value=j.startText;$('#end').value=j.endText;$('#name').value=j.name;$('#thumb').value=j.thumbText||'';$('#thumbOnly').checked=!!j.thumbOnly;$('#thumbOnly').onchange();fmts=new Set(asArr(j.formats));mode=j.mode;quality=j.quality||'1080';setChips();preview(false);window.scrollTo({top:0,behavior:'smooth'})}}
     await refresh();
   }catch(x){alert(x.message)}
 });
@@ -1059,7 +1144,7 @@ function prefill(){
     if(confirm('Link this PC to the Crave Clipper web app?\n\nClips you start in the web app will be cut on this PC.'))
       api('/api/connect',{server:p.get('server'),key:p.get('key')}).then(()=>alert('Linked. This PC will now pick up clips from the web app.')).catch(x=>alert(x.message));
   }
-  fmts=new Set(state.settings.Formats||['16x9','4x5']);mode=state.settings.Mode||'fit';
+  fmts=new Set(asArr(state.settings&&state.settings.Formats).length?asArr(state.settings.Formats):['16x9','4x5']);mode=state.settings.Mode||'fit';
   if(p.get('url'))$('#url').value=p.get('url');
   if(p.get('start'))$('#start').value=p.get('start');
   if(p.get('end'))$('#end').value=p.get('end');
@@ -1098,7 +1183,7 @@ function Send-Text($ctx, [int]$code, [string]$type, [string]$body) {
         $ctx.Response.OutputStream.Write($b, 0, $b.Length)
     } catch { Write-Log "send: $_" } finally { try { $ctx.Response.OutputStream.Close() } catch {} }
 }
-function Send-Json($ctx, $obj, [int]$code = 200) { Send-Text $ctx $code 'application/json; charset=utf-8' (ConvertTo-Json -InputObject $obj -Depth 6 -Compress) }
+function Send-Json($ctx, $obj, [int]$code = 200) { Send-Text $ctx $code 'application/json; charset=utf-8' (ConvertTo-CcJson -Value $obj) }
 function Find-Job([string]$id) {
     foreach ($j in $script:Jobs) { if ($j.id -eq $id) { return $j } }
     return $null
@@ -1283,7 +1368,7 @@ function Open-Clips {
 }
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-[void]$menu.Items.Add('Open the web app', $null, { if ($script:S['Server']) { Start-Process ([string]$script:S['Server']) } else { Open-Page } })
+[void]$menu.Items.Add('Open the web app', $null, { Start-Process $script:WebUrl })
 [void]$menu.Items.Add('Open this PC''s clipper page', $null, { Open-Page })
 [void]$menu.Items.Add('Open clips folder', $null, { Open-Clips })
 [void]$menu.Items.Add('Open Drive queue folder', $null, { $q = Get-QueueDirs; if ($q) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $q.Root) } else { [void][System.Windows.Forms.MessageBox]::Show("Google Drive for desktop wasn't found. Install it, or set the folder in Settings.", $App) } })
