@@ -79,6 +79,7 @@ details[open] summary{margin-bottom:12px}
 .why{margin-top:4px;font-size:12px}.why summary{font-size:12px}.why[open] summary{margin-bottom:4px}.why div{color:var(--muted);overflow-wrap:anywhere}
 .empty{color:var(--muted);padding:24px;text-align:center;border:1px dashed var(--line);border-radius:12px}
 #failed{margin-top:12px}#failed>summary{padding:8px 0}
+#undoBar{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;align-items:center;gap:16px;background:var(--panel2);border:1px solid var(--line2);border-radius:12px;padding:10px 12px 10px 16px;font-size:14px;font-weight:600;z-index:9;white-space:nowrap}
 dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:24px;width:min(520px,92vw)}
 dialog::backdrop{background:#000a}
 #login{min-height:100vh;display:grid;place-items:center;padding:20px}
@@ -253,6 +254,8 @@ input[type=range]{accent-color:#a78bfa}
   </section>
 </div>
 
+<div id="undoBar" role="status" hidden><span id="undoText"></span><button class="btn small" id="undo">Undo</button></div>
+
 <dialog id="settings">
   <h2>Settings</h2>
   <div class="field"><span class="label">Connect your PC</span>
@@ -263,7 +266,7 @@ input[type=range]{accent-color:#a78bfa}
     <button class="btn" id="sClose">Close</button>
   </div>
 </dialog>
-<script src="timeline.js?v=1.7.0"></script>
-<script src="app.js?v=1.7.0"></script>
+<script src="timeline.js?v=1.7.1"></script>
+<script src="app.js?v=1.7.1"></script>
 </body>
 </html>
