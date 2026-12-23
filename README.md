@@ -25,7 +25,9 @@ answers `cancel` if the page cancelled it). When done it copies the files to Dri
 list plus a small base64 preview picture. Anyone (or any AI) with the token can also add a job
 directly with the same three Redis commands.
 
-The PC app also has its own local page at **http://localhost:8765** that works without the web app.
+The PC app also has its own local page at **http://localhost:8765** (PC settings, and a plain clip form that
+works without the web app). Once the PC is linked, opening Crave Clipper from the Start menu goes to the web app;
+the tray menu's **PC settings** opens the local page.
 
 ## Install the PC app
 1. Download this repo as a ZIP (Code → Download ZIP), unzip it, double-click **Install.bat**.
@@ -38,31 +40,32 @@ The PC app also has its own local page at **http://localhost:8765** that works w
    `%LOCALAPPDATA%\CraveClipper\bin`. That takes a few minutes; a banner on the page shows progress.
 
 ## Making a clip
-- Paste a YouTube link, a start and end time (`17:20`, `1:02:05`), and a file name.
-- Pick formats: **16:9 original**, **4:5 (1080×1350)** and/or **9:16 reel**.
-- 4:5 and 9:16 framing: **Fit** keeps the whole frame over a blurred copy of itself (nobody gets
-  cut off, best for two-person podcast shots) or **Fill** crops to the centre.
-- **Now** buttons fill a time from wherever the preview is paused.
+- Paste a YouTube link (or the path of a video on the PC). The preview and the timeline open by themselves.
+- Drag the red edges on the timeline, type **Start** and **End**, or press **Start here** / **End here**.
+- **Play the clip** plays just the part you picked. Press **Clip it** when it's right.
+- Shape: **16:9**, **4:5 (1080x1350)** and/or **9:16 reel**. Only 16:9 is on to begin with. With a tall shape on,
+  choose **Fit** (whole frame over a blurred copy, nobody cut off) or **Fill** (crop, with a left/right slider).
+- Thumbnail and quality are folded away under **Thumbnail and quality**.
 - Clips save to `Videos\Sitcom Crave Clips` as H.264 MP4s that Instagram, X and TikTok accept.
 
 ## The timeline
-Press **Open the timeline** (web app) to see the video as frames and pick exact scenes. It needs version
-1.6.0 or newer on the PC, and the PC has to be on.
-- The top strip is the whole video. Drag the white box to a part (up to 10 minutes) and press **Load this
-  part**. With Start and End filled in, it opens there by itself.
+The timeline (web app) shows the video as frames, to pick exact scenes. It needs version 1.6.0 or newer on the
+PC. If Crave Clipper isn't running there, the page waits and loads the timeline once it is.
+- The top strip is the whole video. Drag the white box to a part (up to 10 minutes) and press **Show this
+  part** (videos under 10 minutes load whole). With Start and End filled in, it opens there by itself.
 - The timeline below it shows that part's frames and sound. Yellow lines mark where the picture cuts to a
   new shot. Zoom with the slider or Ctrl + scroll.
-- **Add this shot** makes a scene from the shot under the playhead. Drag its edges, or use **Start here**
+- **Add a scene** makes a scene from the shot under the playhead. Drag its edges, or use **Start here**
   and **End here**. To cut out a middle, **Split** before and after it and remove that piece.
 - Scenes play in the order of the list (up to 12). They can come from different parts of the video.
 - 4:5 and 9:16 framing is per scene: **Fit**, or **Fill** with the crop moved left or right.
-- **Play the result** shows the joined clip with its framing before you press **Clip it**.
+- **Play the clip** shows the joined clip with its framing before you press **Clip it**.
 - Keys: Space play, arrows one frame (Shift: one second), up/down previous/next shot, A add shot, I/O start
   and end, S split, Delete remove, Ctrl+Z undo.
 - For other AIs: the page is `docs/timeline.js`. The PC supplies the pictures (`Start-Prep`, `Update-Preps`)
   and cuts scene jobs in `Start-SceneClip`. Jobs from any source can carry scenes in place of `start` and
   `end`: `"scenes":[{"start":"17:20","end":"17:41","mode":"crop","x":0.4},{"start":"18:02","end":"18:20"}]`
-  (`x` is the middle of the crop, 0 = left, 1 = right). A web app link with `timeline=1` opens the timeline.
+  (`x` is the middle of the crop, 0 = left, 1 = right). 
 
 ## Videos already on your PC
 - Paste a YouTube link as usual. Before downloading, the PC looks for the same video in your
@@ -80,8 +83,8 @@ Press **Open the timeline** (web app) to see the video as frames and pick exact 
   and local page alike). Settings: `UseLocal`, `LocalDirs`.
 
 ## Thumbnails
-- Type a time in **Thumbnail at**, or pause the preview on the frame you want and press **Now**.
-  **Show frame** jumps the preview to that moment so you can check it.
+- Under **Thumbnail and quality**, type a time or press **Use this moment**. On the timeline, **Use frame as
+  thumbnail** takes the frame you're on.
 - The thumbnail can be any moment in the video, not only inside the clip.
 - It saves a JPG for each chosen format (`Name thumb.jpg`, `Name thumb 4x5.jpg`…), framed the same way as the clip.
 - Tick **Thumbnail only** to grab just the image.
@@ -90,11 +93,13 @@ Press **Open the timeline** (web app) to see the video as frames and pick exact 
 Claude gives you ready links like:
 
 ```
-http://localhost:8765/?url=https://youtu.be/VIDEO&start=17:20&end=18:45&thumb=17:45&name=Denise%20Richards%20plane%20search&formats=16x9,4x5&mode=fit&go=1
+https://aduseii.github.io/crave-clipper/?url=https://youtu.be/VIDEO&start=17:20&end=18:45&name=Denise%20Richards%20plane%20search&formats=16x9
 ```
 
-Clicking one fills everything in and starts the clip (`go=1`). Without `go=1` it only fills the form.
-Other options: `thumbOnly=1`, `formats=9x16`, `mode=crop`.
+Clicking one fills everything in and opens the preview and the timeline. Nothing is cut until **Clip it** is
+pressed. (Older links with `go=1` do the same: since 1.7.0 it no longer cuts straight away.) Links to
+`localhost:8765` go to the web app when the PC is linked.
+Other options: `thumb=17:45`, `thumbOnly=1`, `formats=9x16`, `mode=crop`, `quality=best`.
 
 ## Google Drive queue (clips while you're away)
 With Google Drive for desktop installed, Crave Clipper makes `My Drive\Crave Clipper` with
@@ -110,13 +115,17 @@ Finished clips and thumbnails are copied to `Crave Clipper\Clips` (so they're on
 the job file moves to `Done`. If something goes wrong it moves to `Failed` with a `.error.txt`
 next to it saying why. The PC has to be on with Crave Clipper running.
 
+## When a download fails
+The PC updates yt-dlp and tries once more by itself. If that fails too, the clip says why in plain words, with the
+tool's own message under **Details**, and **Try again**. Clips that failed over an hour ago fold away under the list.
+
 ## If YouTube blocks it
 If a clip fails with "Sign in to confirm you're not a bot", open **Settings → Use browser sign-in**,
 choose **Edge** (sign in to YouTube in Edge once), Save, and press **Retry**.
 yt-dlp updates itself daily; **Update yt-dlp now** (tray menu or Settings) forces it.
 
 ## Updates
-Crave Clipper updates itself from this repo: it checks 20 seconds after starting and every 6 hours.
+Crave Clipper updates itself from this repo: it checks 20 seconds after starting and every 30 minutes.
 To ship an update, push a new `CraveClipper.ps1` with a higher `$Version`.
 
 Settings, job history and `error.log`: `%APPDATA%\CraveClipper`. Uninstall with **Uninstall.bat**

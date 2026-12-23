@@ -14,6 +14,7 @@ const TL = (() => {
   let parts = [], part = null, loading = null;       // part: {start, end, fps, cuts, video, tiles, wave}
   let win = { a: 0, b: 180 };                        // the part marked on the overview
   let scenes = [], sel = null, undo = [], nextId = 1;
+  let waiting = false;                               // the PC isn't there yet; app.js checks on it more often
   let t = 0, playing = false, result = null, view = '16x9', pps = 10;   // pps = timeline pixels per second
 
   // ---------------------------------------------------------------- times
@@ -29,13 +30,22 @@ const TL = (() => {
   const partAt = s => part && s >= part.start - .001 && s <= part.end + .001 ? part : parts.find(p => s >= p.start - .001 && s < p.end);
   const sceneAt = s => scenes.find(c => s >= c.start - frame() / 2 && s < c.end - frame() / 2);
   const selected = () => scenes.find(c => c.id === sel);
+  const tallView = () => fmts.has('4x5') ? '4x5' : '9x16';
   const total = () => scenes.reduce((a, c) => a + c.end - c.start, 0);
-  const say = (m, bad) => { const e = q('#tlMsg'); e.textContent = m || ''; e.classList.toggle('bad', !!bad); };
+  const say = (m, bad) => { const e = q('#tlMsg'); e.textContent = m || ''; e.classList.toggle('bad', !!bad); q('#tlStat').classList.toggle('busy', !!m && !bad && (!part || !!loading) && !/^Drag/.test(m)); };
 
   // ---------------------------------------------------------------- asking the PC
+  // Not running yet is normal (it doesn't start with Windows), so wait for it instead of failing.
+  async function pcReady(my) {
+    const why = () => !state ? 'Connecting...'
+      : !pcOnline() ? 'Open Crave Clipper on your PC, from the Start menu. The timeline loads by itself once it\'s running.'
+      : older(state.worker.version, PC_VERSION) ? 'Your PC has an older Crave Clipper (' + state.worker.version + '). Right-click its tray icon and choose Check for updates. The timeline loads by itself after that.' : '';
+    if (why()) { waiting = true; refresh(); }
+    while (my === gen && why()) { say(why()); await sleep(1000); }
+    if (my === gen) waiting = false;
+    return my === gen;
+  }
   async function askPc(action, extra, onProgress) {
-    if (!pcOnline()) throw new Error('Crave Clipper isn\'t running on your PC. Open it there from the Start menu, then try again.');
-    if (older(state.worker.version, PC_VERSION)) throw new Error('The timeline needs Crave Clipper ' + PC_VERSION + ' on the PC (it has ' + state.worker.version + '). It updates itself within half an hour, or right-click its tray icon and choose Check for updates.');
     const req = newReq();
     await redis('RPUSH', 'cc:actions', JSON.stringify({ req, id: req, action, ...src, ...extra }));
     return { req, v: await waitFor(req, onProgress) };
@@ -44,35 +54,34 @@ const TL = (() => {
   async function open(withScenes) {
     const raw = q('#url').value.trim().replace(/^"|"$/g, '');
     const file = /^([A-Za-z]:\\|\\\\)/.test(raw);
-    if (!file && !/^https?:\/\//.test(raw)) { $('#err').textContent = 'Add a link first, then open the timeline.'; return; }
+    if (!file && !/^https?:\/\//.test(raw)) return;
     const key = file ? raw : (vid(raw) || raw);
-    if (isOpen && src.key === key) { if (withScenes) setScenes(withScenes); q('#tl').scrollIntoView({ behavior: 'smooth' }); return; }
+    if (isOpen && src.key === key) { if (withScenes) setScenes(withScenes); return; }
     close();
     const my = ++gen;
     isOpen = true; src = file ? { key, url: '', file: raw } : { key, url: raw, file: '' };
-    q('#tl').hidden = false; q('#tlOver').hidden = true; q('#tlEdit').hidden = true; q('#tlRetry').hidden = true;
-    try { if (player && player.pauseVideo) player.pauseVideo(); } catch (e) { }
-    q('#tl').scrollIntoView({ behavior: 'smooth' });
+    q('#tlRetry').hidden = true;
     const s = secs($('#start').value), e = secs($('#end').value);
     if (withScenes) setScenes(withScenes);
     else if (s != null && e != null && e > s && !$('#thumbOnly').checked) setScenes([{ start: s, end: e, mode, x: .5 }]);
-    say('Asking your PC for the video...');
     try {
+      if (!await pcReady(my)) return;
+      say('Asking your PC for the video...');
       const { req, v } = await askPc('board', {}, p => { if (my === gen) say((p.stage || 'Reading the video') + '...'); });
       redis('DEL', 'cc:send:' + req).catch(() => { });
       if (my !== gen) return;
       board = v.board; board.sheets = arr(board.sheets);
       if (board.title && !$('#name').value) $('#name').placeholder = cleanName(board.title);
       boardImgs = board.sheets.map(u => { const i = new Image(); i.referrerPolicy = 'no-referrer'; i.onload = () => drawOver(); i.src = u; return i; });
-      q('#tlOver').hidden = false;
+      q('#tlOver').hidden = board.duration <= MAX_PART;      // a short video is loaded whole, so there's no part to pick
       const first = scenes[0], near = first ? first.start : currentPreview();
       if (board.duration <= MAX_PART) win = { a: 0, b: board.duration };
       else if (first) win = windowFor(first);
       else { const a = clamp(near - 30, 0, board.duration - 180); win = { a, b: a + 180 }; }
       drawOver(); say('');
       if (first || board.duration <= MAX_PART || near > 0) loadPart();
-      else say('Drag the box to the part you want, then press Load this part.');
-    } catch (x) { if (my === gen) { say(x.message, true); q('#tlRetry').hidden = false; } }
+      else say('Drag the white box to the part you want, then press Show this part.');
+    } catch (x) { if (my === gen) { say(explain(x.message), true); q('#tlRetry').hidden = false; } }
   }
   const currentPreview = () => { try { return playerVid === src.key ? player.getCurrentTime() || 0 : 0; } catch (e) { return 0; } };
   function windowFor(c) {
@@ -83,17 +92,32 @@ const TL = (() => {
   function close() {
     gen++; stop();
     parts.forEach(p => { p.video.remove(); p.grab.remove(); URL.revokeObjectURL(p.src); });
-    parts = []; part = null; loading = null; board = null; boardImgs = []; scenes = []; sel = null; undo = []; isOpen = false; src = null; t = 0;
-    q('#tl').hidden = true; q('#name').placeholder = 'Denise Richards plane search'; syncForm();
+    parts = []; part = null; loading = null; board = null; boardImgs = []; scenes = []; sel = null; undo = []; isOpen = false; src = null; t = 0; waiting = false;
+    q('#tlOver').hidden = true; q('#tlRetry').hidden = true; q('#name').placeholder = 'Denise Richards plane search'; q('#tlList').innerHTML = '';
+    say(''); showStage(); syncForm();
+  }
+
+  // The timeline's own picture takes the YouTube player's place once it's loaded.
+  function showStage() {
+    q('#tlEdit').hidden = !part; q('#tlStageBox').hidden = !part; q('#preview').hidden = !!part; q('#tlStat').classList.toggle('big', !part);
+    document.querySelectorAll('[data-tl]').forEach(e => { e.hidden = !part; });
+    if (part) { try { if (player && player.pauseVideo) player.pauseVideo(); } catch (e) { } }
+  }
+  // typed times can point outside the part that's loaded
+  function follow() {
+    const c = scenes.length === 1 && scenes[0];
+    if (!c || !board || loading || partAt(c.start) || c.start >= board.duration) return;
+    win = windowFor(c); loadPart();
   }
 
   async function loadPart() {
     if (loading || !board) return;
     const my = gen, a = Math.floor(win.a), b = Math.min(Math.ceil(win.b), board.duration, a + MAX_PART);
-    loading = { a, b }; buttons();
+    loading = { a, b }; buttons(); q('#tlRetry').hidden = true;
     const what = 'Part ' + fmt(a) + ' to ' + fmt(b) + ': ';
-    say(what + 'asking your PC...');
     try {
+      if (!await pcReady(my)) return;
+      say(what + 'asking your PC...');
       const { req, v } = await askPc('part', { start: a, end: b }, p => {
         if (my !== gen) return;
         say(what + (p.chunks ? 'sending ' + Math.round(100 * (p.done || 0) / p.chunks) + '%' : (p.stage || 'working').toLowerCase() + (p.pct ? ' ' + p.pct + '%' : '...')));
@@ -109,8 +133,8 @@ const TL = (() => {
       parts.push(p); loading = null; say('');
       const c = selected() || scenes[0];
       usePart(p, c && c.start >= p.start && c.start < p.end ? c.start : p.start);
-      wave(p, blob);
-    } catch (x) { if (my === gen) { loading = null; say(x.message, true); buttons(); } }
+      wave(p, blob); follow();
+    } catch (x) { if (my === gen) { loading = null; say(explain(x.message), true); buttons(); q('#tlRetry').hidden = false; } }
   }
   function mkVideo(url, muted) {
     const v = document.createElement('video');
@@ -130,7 +154,7 @@ const TL = (() => {
   }
   function usePart(p, at) {
     stop(); part = p; win = { a: p.start, b: p.end };
-    q('#tlEdit').hidden = false;
+    showStage();
     pps = fitPps(); q('#tlZoom').value = 0;
     const c = sceneAt(at);
     if (c) { sel = c.id; if (c.end - c.start < (p.end - p.start) / 3) pps = clamp(q('#tlScroll').clientWidth / ((c.end - c.start) * 1.8), fitPps(), maxPps()); setZoomSlider(); }
@@ -235,7 +259,7 @@ const TL = (() => {
   }
   function playIcon() {
     q('#tlPlay').textContent = playing && result == null ? 'Pause' : 'Play';
-    q('#tlResult').textContent = playing && result != null ? 'Stop' : 'Play the result';
+    q('#tlResult').textContent = playing && result != null ? 'Stop' : 'Play the clip';
   }
   function step(n) { stop(); seek(frameTime(Math.max(0, frameNo(t) + n))); reveal(t); }
   function jump(dir) {
@@ -394,34 +418,37 @@ const TL = (() => {
   // ---------------------------------------------------------------- everything else on screen
   function buttons() {
     const same = part && Math.abs(win.a - part.start) < .5 && Math.abs(win.b - part.end) < .5;
-    q('#tlLoad').disabled = !!loading || !!same;
-    q('#tlLoad').textContent = loading ? 'Loading...' : same ? 'Loaded' : 'Load this part';
+    q('#tlLoad').disabled = !!loading; q('#tlLoad').hidden = !!same && !loading;
+    q('#tlLoad').textContent = loading ? 'Loading...' : 'Show this part';
     q('#tlUndo').disabled = !undo.length;
-    q('#tlDel').disabled = !selected(); q('#tlResult').disabled = !scenes.length; q('#tlGo').disabled = !scenes.length;
+    q('#tlDel').disabled = !selected();
   }
   function paint() {
     syncForm();
     if (!isOpen) return;
     const c = selected();
-    q('#tlList').innerHTML = scenes.length ? scenes.map((s, i) =>
+    q('#tlScenesBox').hidden = scenes.length < 2;
+    q('#tlList').innerHTML = scenes.map((s, i) =>
       '<div class="tlitem' + (s.id === sel ? ' on' : '') + '"><button class="tlpick" data-pick="' + s.id + '"><b>' + (i + 1) + '</b> ' + exact(s.start) + ' to ' + exact(s.end) + ' <em>' + (s.end - s.start).toFixed(1) + 's' + (partAt(s.start) ? '' : ' &middot; not loaded') + '</em></button>' +
       (scenes.length > 1 ? '<button data-left="' + s.id + '" aria-label="Play scene ' + (i + 1) + ' earlier"' + (i ? '' : ' disabled') + '>&larr;</button><button data-right="' + s.id + '" aria-label="Play scene ' + (i + 1) + ' later"' + (i < scenes.length - 1 ? '' : ' disabled') + '>&rarr;</button>' : '') +
-      '<button data-del="' + s.id + '" aria-label="Remove scene ' + (i + 1) + '">&times;</button></div>').join('') : '<div class="hint">No scenes yet. Move the playhead to a moment you want and press Add this shot.</div>';
-    q('#tlTotal').textContent = scenes.length ? scenes.length + (scenes.length > 1 ? ' scenes' : ' scene') + ', ' + total().toFixed(1) + ' seconds' : '';
-    q('#tlFrameBox').hidden = !c;
+      '<button data-del="' + s.id + '" aria-label="Remove scene ' + (i + 1) + '">&times;</button></div>').join('');
+    q('#tlTotal').textContent = total().toFixed(1) + ' seconds in all';
+    const tall = fmts.has('4x5') || fmts.has('9x16');     // framing only matters for the tall shapes
+    if (view !== '16x9' && !fmts.has(view)) view = '16x9';
+    q('#tlView').hidden = !tall || !part; q('#tlFrameBox').hidden = !c || !tall; q('#modeBox').hidden = !tall || !!c;
     if (c) {
-      q('#tlFrameTitle').textContent = 'Scene ' + (scenes.indexOf(c) + 1) + ' in 4:5 and 9:16';
+      q('#tlFrameTitle').textContent = (scenes.length > 1 ? 'Scene ' + (scenes.indexOf(c) + 1) + ' framing' : 'Framing') + ' in 4:5 and 9:16';
       document.querySelectorAll('#tlMode .chip').forEach(b => b.classList.toggle('on', b.dataset.m === c.mode));
       q('#tlPos').hidden = c.mode !== 'crop'; q('#tlX').value = c.x * 100; q('#tlAll').hidden = scenes.length < 2;
     }
-    document.querySelectorAll('#tlView .chip').forEach(b => b.classList.toggle('on', b.dataset.v === view));
+    document.querySelectorAll('#tlView .chip').forEach(b => { b.classList.toggle('on', b.dataset.v === view); b.hidden = b.dataset.v !== '16x9' && !fmts.has(b.dataset.v); });
     paintStrip(); drawOver(); drawStage(); buttons();
   }
   // one scene: its times show in Start and End, and typing there moves it. More: the timeline is in charge.
   function syncForm() {
     const many = scenes.length > 1;
     q('#clipTimes').classList.toggle('dim', many || q('#thumbOnly').checked);
-    q('#tlUsing').hidden = !many; q('#tlUsing').textContent = 'Using ' + scenes.length + ' scenes from the timeline below.';
+    q('#tlUsing').hidden = !many; q('#tlUsing').textContent = 'Joining ' + scenes.length + ' scenes from the timeline.';
     if (scenes.length) { q('#start').value = exact(many ? Math.min(...scenes.map(c => c.start)) : scenes[0].start); q('#end').value = exact(many ? Math.max(...scenes.map(c => c.end)) : scenes[0].end); }
     if (typeof lenText === 'function' && isOpen) lenText();
   }
@@ -432,11 +459,6 @@ const TL = (() => {
     paintStrip(); drawOver(); buttons();
   }
 
-  async function clip() {
-    say('');
-    stop(); q('#tlGo').disabled = true; await submit(); q('#tlGo').disabled = false;
-    if (q('#err').textContent) say(q('#err').textContent, true);
-  }
   // for makeJob: null = nothing special, use Start and End as always
   function forJob() {
     if (!isOpen || !scenes.length || q('#thumbOnly').checked) return null;
@@ -519,11 +541,11 @@ const TL = (() => {
     };
   });
   let xBefore = null;
-  q('#tlX').addEventListener('input', e => { const c = selected(); if (!c) return; xBefore = xBefore || JSON.stringify({ scenes, sel }); c.x = e.target.value / 100; if (view === '16x9') { view = '4x5'; paint(); } if (sceneAt(t) !== c) pick(c.id); drawStage(); });
+  q('#tlX').addEventListener('input', e => { const c = selected(); if (!c) return; xBefore = xBefore || JSON.stringify({ scenes, sel }); c.x = e.target.value / 100; if (view === '16x9') { view = tallView(); paint(); } if (sceneAt(t) !== c) pick(c.id); drawStage(); });
   q('#tlX').addEventListener('change', () => { if (xBefore) undo.push(xBefore); xBefore = null; paint(); });
 
   document.querySelectorAll('#tlView .chip').forEach(b => b.onclick = () => { view = b.dataset.v; paint(); });
-  document.querySelectorAll('#tlMode .chip').forEach(b => b.onclick = () => { change(() => { selected().mode = b.dataset.m; }); if (view === '16x9') { view = '4x5'; paint(); } });
+  document.querySelectorAll('#tlMode .chip').forEach(b => b.onclick = () => { change(() => { selected().mode = b.dataset.m; }); if (view === '16x9') { view = tallView(); paint(); } });
   q('#tlAll').onclick = () => change(() => { const c = selected(); scenes.forEach(s => { s.mode = c.mode; s.x = c.x; }); });
   q('#tlList').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
@@ -531,20 +553,26 @@ const TL = (() => {
     if (d.del) remove(+d.del);
     if (d.left || d.right) change(() => { const i = scenes.findIndex(c => c.id === +(d.left || d.right)), k = i + (d.left ? -1 : 1); if (scenes[k]) [scenes[i], scenes[k]] = [scenes[k], scenes[i]]; });
   });
-  q('#tlOpen').onclick = () => open();
-  q('#tlRetry').onclick = () => { const keep = scenes.map(pub); close(); open(keep.length ? keep : null); };
-  q('#tlClose').onclick = () => { if (scenes.length > 1 && !confirm('Close the timeline? Your ' + scenes.length + ' scenes will be cleared.')) return; close(); };
+  q('#tlRetry').onclick = () => { if (board) { loadPart(); return; } const keep = scenes.map(pub); close(); open(keep.length ? keep : null); };
   q('#tlLoad').onclick = loadPart;
   q('#tlPlay').onclick = () => { if (playing && result == null) stop(); else { stop(); start(); } };
-  q('#tlResult').onclick = () => { if (playing && result != null) stop(); else if (scenes.length) { stop(); say(''); start(0); } };
+  q('#tlResult').onclick = () => {
+    if (!part) { preview(true); return; }
+    if (playing && result != null) { stop(); return; }
+    if (!scenes.length) { say('Press Start here and End here first.', true); return; }
+    stop(); say(''); start(0);
+  };
   q('#tlBack').onclick = () => step(-1); q('#tlFwd').onclick = () => step(1);
   q('#tlPrev').onclick = () => jump(-1); q('#tlNext').onclick = () => jump(1);
   q('#tlAdd').onclick = addShot; q('#tlSplit').onclick = split; q('#tlDel').onclick = () => remove(sel); q('#tlUndo').onclick = doUndo;
-  q('#tlIn').onclick = () => setEdge('start'); q('#tlOut').onclick = () => setEdge('end');
-  q('#tlThumb').onclick = () => { q('#thumb').value = exact(frameTime(frameNo(t))); lenText(); say('Thumbnail set to ' + q('#thumb').value + '.'); };
-  q('#tlGo').onclick = clip;
-  for (const i of ['#start', '#end']) q(i).addEventListener('input', typed);
-  q('#url').addEventListener('input', () => { if (!isOpen) return; const raw = q('#url').value.trim().replace(/^"|"$/g, ''); if ((vid(raw) || raw) !== src.key) close(); });
+  for (const [b, edge] of [['#tlIn', 'start'], ['#tlOut', 'end']]) q(b).onclick = () => {
+    if (part) { setEdge(edge); return; }
+    const s = playerTime(); if (s == null) return;          // before the timeline is ready: the YouTube player's time
+    q('#' + edge).value = exact(Math.floor(s * 10) / 10); typed(); follow(); lenText(); q('#err').textContent = '';
+  };
+  q('#tlThumb').onclick = () => { q('#thumb').value = exact(frameTime(frameNo(t))); lenText(); moreText(); say('Thumbnail set to ' + q('#thumb').value + '.'); };
+  for (const i of ['#start', '#end']) { q(i).addEventListener('input', typed); q(i).addEventListener('change', follow); }
+  q('#url').addEventListener('input', () => { if (!isOpen) return; const raw = q('#url').value.trim().replace(/^"|"$/g, ''); if ((vid(raw) || raw) !== src.key) { close(); for (const i of ['#start', '#end', '#thumb']) q(i).value = ''; } });
   q('#thumbOnly').addEventListener('change', syncForm);
   document.addEventListener('keydown', e => {
     if (!isOpen || !part || q('dialog[open]') || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range') return;
@@ -558,5 +586,5 @@ const TL = (() => {
   });
   new ResizeObserver(() => { if (isOpen) { if (part) { pps = clamp(pps, fitPps(), maxPps()); layout(); paintStrip(); } drawOver(); } }).observe(q('#tl'));
 
-  return { open, close, forJob, exact, setMode: m => { if (scenes.length) change(() => scenes.forEach(c => { c.mode = m; })); }, get isOpen() { return isOpen; } };
+  return { open, close, forJob, exact, paint: () => { if (isOpen) paint(); }, get key() { return src && src.key; }, get waiting() { return waiting; }, get ready() { return !!part; }, get joined() { return scenes.length > 1 ? total() : 0; }, setMode: m => { if (scenes.length) change(() => scenes.forEach(c => { c.mode = m; })); }, get isOpen() { return isOpen; } };
 })();

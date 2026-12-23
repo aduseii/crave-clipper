@@ -13,20 +13,21 @@
 //   cc:send:<req> {status: sending|ready|done|error, done, chunks, size, name, error}
 //   cc:file:<req>:<n> base64 piece n of the file
 const DB_URL = 'https://careful-flounder-197339.upstash.io';
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const PC_NEEDS = '1.4.0';   // Download, Save to Drive and quality need this on the PC
 const older = (a, b) => { a = String(a || '0').split('.').map(Number); b = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
 const OLD_PC = 'Your PC is running an older Crave Clipper, so it can\'t do this yet. On the PC, right-click the Crave Clipper tray icon and choose Check for updates (or close and reopen it).';
 const JOB_TTL = 8 * 24 * 3600;
 const $ = s => document.querySelector(s);
-let state = null, fmts = new Set(['16x9', '4x5']), mode = 'fit', quality = '1080', pendingParams = null, timer = null;
+let state = null, fmts = new Set(['16x9']), mode = 'fit', quality = '1080', pendingParams = null, timer = null;
 
 const vid = u => ((u || '').match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/) || [])[1] || '';
 function secs(t) { t = String(t ?? '').trim(); if (!/^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(t)) return null; return t.split(':').reduce((a, p) => a * 60 + parseFloat(p), 0); }
 function fmt(s) { s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const cleanName = n => String(n || '').replace(/[\\/:*?"<>|%^&!\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/\.+$/, '').slice(0, 90).trim();
-const arr = v => Array.isArray(v) ? v : [];   // Redis Lua turns empty lists into {}
+// Redis Lua turns empty lists into {}, and Windows PowerShell can write a one-item list as the item itself
+const arr = v => Array.isArray(v) ? v : v && typeof v === 'object' ? (Array.isArray(v.value) ? v.value : Object.keys(v).length ? [v] : []) : v ? [v] : [];
 
 // ---------------------------------------------------------------- database
 const store = {
@@ -75,12 +76,13 @@ $('#logout').onclick = () => { if (!confirm('Lock Crave Clipper on this device? 
 function setChips() {
   document.querySelectorAll('#formats .chip').forEach(c => c.classList.toggle('on', fmts.has(c.dataset.f)));
   document.querySelectorAll('#mode .chip').forEach(c => c.classList.toggle('on', c.dataset.m === mode));
-  document.querySelectorAll('#quality .chip').forEach(c => c.classList.toggle('on', c.dataset.q === quality));
+  $('#quality').value = quality; $('#modeBox').hidden = !(fmts.has('4x5') || fmts.has('9x16')); moreText(); TL.paint();
 }
 document.querySelectorAll('#formats .chip').forEach(c => c.onclick = () => { fmts.has(c.dataset.f) ? fmts.delete(c.dataset.f) : fmts.add(c.dataset.f); if (!fmts.size) fmts.add(c.dataset.f); setChips(); });
 document.querySelectorAll('#mode .chip').forEach(c => c.onclick = () => { mode = c.dataset.m; setChips(); TL.setMode(mode); });
 const QUALITIES = { best: 'Best', 2160: '4K', 1440: '1440p', 1080: '1080p', 720: '720p', 480: '480p' };
-document.querySelectorAll('#quality .chip').forEach(c => c.onclick = () => { quality = c.dataset.q; setChips(); });
+$('#quality').onchange = () => { quality = $('#quality').value; moreText(); };
+function moreText() { $('#moreText').textContent = ($('#thumb').value.trim() ? 'frame at ' + $('#thumb').value.trim() : 'no thumbnail') + ', ' + (QUALITIES[quality] || quality); }
 
 // YouTube preview with the IFrame API so the "Now" buttons can read the current time
 let pvTimer, player = null, playerVid = '', apiReady = false, pendingLoad = null;
@@ -97,11 +99,9 @@ function loadVideo(id, s, e, play) {
   if (apiReady) run(); else pendingLoad = run;
 }
 function lenText() {
-  const s = secs($('#start').value), e = secs($('#end').value), t = secs($('#thumb').value), only = $('#thumbOnly').checked;
-  let txt = '';
-  if (!only && s != null && e != null && e > s) txt = 'Clip length: ' + fmt(e - s) + '  (' + fmt(s) + ' to ' + fmt(e) + ')';
-  if (t != null) txt += (txt ? '  ·  ' : '') + 'Thumbnail at ' + fmt(t);
-  $('#len').textContent = txt;
+  const s = secs($('#start').value), e = secs($('#end').value), only = $('#thumbOnly').checked;
+  const joined = TL.joined;     // several scenes: their own total, without the gaps
+  $('#len').textContent = only ? 'Thumbnail only' : joined ? fmt(Math.round(joined)) + ' long' : s != null && e != null && e > s ? fmt(Math.round(e - s)) + ' long' : '';
 }
 function preview(force) {
   clearTimeout(pvTimer);
@@ -112,15 +112,25 @@ function preview(force) {
     if (id !== playerVid || force) loadVideo(id, s, (e != null && (s == null || e > s)) ? e : null, force);
   }, force ? 0 : 450);
 }
-['#url', '#start', '#end', '#thumb'].forEach(s => $(s).addEventListener('input', () => preview(false)));
-$('#replay').onclick = () => preview(true);
-document.querySelectorAll('[data-set]').forEach(b => b.onclick = () => {
-  if (!player || !player.getCurrentTime) { $('#err').textContent = 'Load the preview first, then pause it on the moment you want.'; return; }
-  const t = player.getCurrentTime(); $('#' + b.dataset.set).value = fmt(t) + (t % 1 >= .05 ? '.' + String(Math.floor(t % 1 * 10)) : '');
-  if (b.dataset.set === 'thumb') player.pauseVideo();
-  $('#err').textContent = ''; lenText();
-});
-$('#thumbShow').onclick = () => { const id = vid($('#url').value), t = secs($('#thumb').value); if (!id || t == null) { $('#err').textContent = 'Add a link and a thumbnail time first.'; return; } loadVideo(id, t, null, false); setTimeout(() => { try { player.seekTo(t, true); player.pauseVideo(); } catch (e) { } }, 600); };
+['#url', '#start', '#end', '#thumb'].forEach(s => $(s).addEventListener('input', () => { $('#err').textContent = ''; preview(false); moreText(); }));
+const playerTime = () => { try { if (playerVid && player.getCurrentTime) return player.getCurrentTime(); } catch (e) { } $('#err').textContent = 'The video is still loading. Try again in a moment.'; return null; };
+// A link is all it takes: the preview and the timeline open by themselves.
+let openTimer;
+const videoKey = () => { const u = $('#url').value.trim().replace(/^"|"$/g, ''); return vid(u) || (/^([A-Za-z]:\\|\\\\).+\.\w{2,4}$/.test(u) || /^https?:\/\/[^\s/]+\/\S+/.test(u) ? u : ''); };
+function openVideo(scenes) {
+  clearTimeout(openTimer);
+  const key = videoKey();
+  $('#work').hidden = !key; if (!key) { TL.close(); return; }
+  preview(false);
+  if (scenes || key !== TL.key) TL.open(scenes);
+}
+$('#url').addEventListener('input', () => { clearTimeout(openTimer); openTimer = setTimeout(openVideo, 600); });
+$('#url').addEventListener('keydown', e => { if (e.key === 'Enter') openVideo(); });
+$('#thumbNow').onclick = () => {
+  if (TL.ready) { $('#tlThumb').click(); return; }
+  const t = playerTime(); if (t == null) return;
+  $('#thumb').value = TL.exact(Math.floor(t * 10) / 10); moreText();
+};
 $('#thumbOnly').onchange = () => { $('#clipTimes').classList.toggle('dim', $('#thumbOnly').checked); lenText(); };
 
 function makeJob(d) {
@@ -137,7 +147,7 @@ function makeJob(d) {
   if (start == null || end == null) throw new Error('Times must look like 17:20 or 1:02:05.');
   if (end <= start) throw new Error('The end time has to be after the start time.');
   if (!scenes && end - start > 1800) throw new Error('Clips can be up to 30 minutes long.');
-  const formats = d.formats.length ? d.formats : ['16x9', '4x5'];
+  const formats = d.formats.length ? d.formats : ['16x9'];
   const videoId = vid(url);
   const what = videoId || (file ? file.split('\\').pop().replace(/\.[^.]+$/, '').slice(0, 60) : '');
   const name = cleanName(d.name) || cleanName(`${d.thumbOnly ? 'Thumbnail' : 'Clip'} ${what} ${fmt(start).replace(/:/g, '.')}`);
@@ -157,7 +167,7 @@ async function submit() {
       ['LPUSH', 'cc:jobs', j.id], ['LTRIM', 'cc:jobs', 0, 99],
       ['RPUSH', 'cc:queue', j.id],
     ]);
-    await refresh(); $('#jobsTitle').scrollIntoView({ behavior: 'smooth' });
+    await refresh(); $('#jobsTitle').scrollIntoView({ behavior: 'smooth', block: 'center' });
   } catch (x) { $('#err').textContent = x.message; }
   $('#go').disabled = false;
 }
@@ -170,33 +180,59 @@ function outLabel(o) {
 }
 const driveSearch = n => 'https://drive.google.com/drive/search?q=' + encodeURIComponent('"' + n + '"');
 const mb = b => b ? (b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB') : '';
-function renderJobs() {
-  const box = $('#jobs'), jobs = state.jobs || [];
-  if (!jobs.length) { box.innerHTML = '<div class="empty">No clips yet. Paste a link above, or open a Crave Clipper link from Claude.</div>'; return; }
-  box.innerHTML = jobs.map(j => {
-    const st = j.status, label = { queued: 'Waiting', running: 'Clipping', done: 'Done', error: 'Failed', cancelled: 'Cancelled' }[st] || st;
-    const outs = arr(j.outputs);
-    const img = st === 'done' && j.preview ? '<div class="thumbs"><img src="' + esc(j.preview) + '" alt=""></div>' : '';
-    const files = st === 'done' && outs.length ? '<div class="files">' + outs.map(o => '<div><b>' + esc(o.name) + '</b> ' + esc(mb(o.size)) + '</div>').join('') +
-      (j.fromPc ? '<div style="margin-top:4px">Cut from your copy on the PC: ' + esc(j.fromPc) + ' (no download).</div>' : '') + '<div style="margin-top:4px">' + (j.drive ? 'Saved in Google Drive &rsaquo; Crave Clipper &rsaquo; Clips, and on your PC.' : 'On your PC in ' + esc(j.folder || 'Videos\\Sitcom Crave Clips') + '.') + '</div></div>' : '';
-    const ask = st === 'done' && outs.length ? '<div class="ask">' + (j.drive ? 'Download a file, or open it in Drive:' : 'Download it, or save it to Drive?') + '</div><div class="outs">' +
-      outs.map(o => { const k = j.id + '|' + o.name, d = dl[k]; return d && d.ready ? '<button class="btn small primary" data-save="' + esc(k) + '">Save ' + esc(outLabel(o)) + '</button>' :
-        '<button class="btn small dl" data-get="' + esc(k) + '"' + (d ? ' disabled' : '') + '>' + (d ? esc(d.msg) : 'Download ' + esc(outLabel(o))) + '</button>'; }).join('') +
-      (j.drive ? '<a class="btn small" href="' + esc(driveSearch(j.name)) + '" target="_blank" rel="noopener">Open in Drive</a>'
-        : j.canDrive === false ? '' : '<button class="btn small" data-drive="' + esc(j.id) + '"' + (dl[j.id] ? ' disabled' : '') + '>' + (dl[j.id] ? esc(dl[j.id].msg) : 'Save to Drive') + '</button>') +
-      '</div>' : '';
-    const links = '';
-    const times = j.thumbOnly ? 'Thumbnail only at ' + fmt(j.thumb) : (arr(j.scenes).length > 1 ? arr(j.scenes).length + ' scenes, ' + fmt(arr(j.scenes).reduce((a, c) => a + c.end - c.start, 0)) + ' long, from ' : '') + fmt(j.start) + ' to ' + fmt(j.end) + (j.thumb != null ? ' &middot; thumbnail at ' + fmt(j.thumb) : '');
-    return '<div class="job"><div class="jtop"><span class="jname">' + esc(j.name) + '</span><span class="pill ' + esc(st) + '">' + esc(label) + '</span></div>' +
-      '<div class="jmeta">' + times + ' &middot; ' + arr(j.formats).map(f => esc(f.replace('x', ':'))).join(', ') + (j.quality ? ' &middot; ' + esc(QUALITIES[j.quality] || j.quality) : '') + (st === 'running' || st === 'queued' ? ' &middot; ' + esc(j.stage) : '') + '</div>' +
-      (st === 'running' ? '<div class="bar"><i style="width:' + (+j.progress || 2) + '%"></i></div>' : '') +
-      (st === 'error' ? '<div class="jerr">' + esc(j.error) + '</div>' : '') + img + files + ask +
-      '<div class="outs">' + links +
-      (st === 'error' || st === 'queued' || st === 'cancelled' ? '<button class="btn small" data-retry="' + esc(j.id) + '">' + (st === 'queued' ? 'Resend' : 'Retry') + '</button>' : '') +
-      '<button class="btn small" data-load="' + esc(j.id) + '">Edit times</button>' +
-      '<button class="btn small" data-remove="' + esc(j.id) + '">' + (st === 'running' ? 'Cancel' : 'Remove') + '</button></div></div>';
-  }).join('');
+// What went wrong, in plain words. The PC passes on yt-dlp's and FFmpeg's own messages; those stay under Details.
+function explain(raw) {
+  const e = String(raw || '');
+  if (/isn.t on the PC|is gone/i.test(e)) return 'That video file isn\'t on your PC any more.';
+  if (/not a bot|Sign in to confirm you/i.test(e)) return 'YouTube is refusing downloads right now. Wait ten minutes, then try again.';
+  if (/private video|members-only|join this channel|been removed|been terminated|video (is )?unavailable|not available in your country|confirm your age|age-restricted|copyright/i.test(e)) return 'YouTube doesn\'t allow this video to be downloaded (private, removed or restricted).';
+  if (/live event will begin|premieres in|is live/i.test(e)) return 'This video hasn\'t finished airing yet.';
+  if (/no space left|not enough space/i.test(e)) return 'Your PC is out of disk space.';
+  if (/HTTP Error|403|fragment|timed? ?out|getaddrinfo|connection|unable to download|requested format/i.test(e)) return 'The download from YouTube was interrupted. Try again.';
+  if (/ERROR|\[|0x|\\/.test(e) || !e) return 'This clip didn\'t finish. Try again.';
+  return e;     // the app's own messages are already readable
 }
+const notes = {};   // job id -> a problem with Download or Save to Drive, shown on that clip
+const RECENT = 60 * 60000;
+let showAll = false;
+function jobRow(j) {
+  const st = j.status, outs = arr(j.outputs), scenes = arr(j.scenes), id = esc(j.id), off = !pcOnline();
+  const times = j.thumbOnly ? 'Thumbnail at ' + fmt(j.thumb) : scenes.length > 1 ? scenes.length + ' scenes, ' + fmt(scenes.reduce((a, c) => a + c.end - c.start, 0)) + ' long' : fmt(j.start) + ' to ' + fmt(j.end);
+  const shown = arr(j.formats).map(f => esc(f.replace('x', ':'))).join(', ');
+  const stage = off ? 'Waiting for Crave Clipper to open on your PC' : st === 'queued' ? 'Waiting for its turn' : esc(j.stage || 'Working');
+  const files = st !== 'done' ? '' : outs.map(o => {
+    const k = j.id + '|' + o.name, d = dl[k], what = outs.length > 1 ? ' ' + esc(outLabel(o).replace(/^Video /, '')) : '', tip = ' title="' + esc(o.name + (o.size ? ', ' + mb(o.size) : '')) + '"';
+    return d && d.ready ? '<button class="btn small primary" data-save="' + esc(k) + '">Save' + what + '</button>'
+      : '<button class="btn small primary" data-get="' + esc(k) + '"' + tip + (d ? ' disabled' : '') + '>' + (d ? esc(d.msg) : 'Download' + what) + '</button>';
+  }).join('') + (!outs.length ? '' : j.drive ? '<a class="btn small" href="' + esc(driveSearch(j.name)) + '" target="_blank" rel="noopener">Open in Drive</a>'
+    : j.canDrive === false ? '' : '<button class="btn small" data-drive="' + id + '"' + (dl[j.id] ? ' disabled' : '') + '>' + (dl[j.id] ? esc(dl[j.id].msg) : 'Save to Drive') + '</button>');
+  const plain = st === 'error' ? explain(j.error) : '';
+  return '<div class="job">' + (st === 'done' && j.preview ? '<img class="pic" src="' + esc(j.preview) + '" alt="">' : '') +
+    '<div class="jbody"><div class="jname">' + esc(j.name) + '</div><div class="jmeta">' + times + ' &middot; ' + shown + (j.drive ? ' &middot; in Google Drive' : '') + '</div>' +
+    (st === 'running' || st === 'queued' ? '<div class="jstage">' + stage + (st === 'running' && !off && j.progress ? ' ' + (+j.progress) + '%' : '') + '</div>' : '') +
+    (st === 'running' && !off ? '<div class="bar"><i style="width:' + (+j.progress || 2) + '%"></i></div>' : '') +
+    (st === 'cancelled' ? '<div class="jmeta">Cancelled</div>' : '') +
+    (plain ? '<div class="jnote">' + esc(plain) + '</div>' + (plain !== j.error && j.error ? '<details class="why" data-why="' + id + '"><summary>Details</summary><div>' + esc(j.error) + '</div></details>' : '') : '') +
+    (notes[j.id] ? '<div class="jnote" role="alert">' + esc(notes[j.id]) + '</div>' : '') + '</div>' +
+    '<div class="outs">' + files +
+    (st === 'error' || st === 'cancelled' ? '<button class="btn small" data-retry="' + id + '">Try again</button>' : '') +
+    '<button class="btn small quiet" data-load="' + id + '">Edit</button>' +
+    '<button class="btn small quiet" data-remove="' + id + '">' + (st === 'running' ? 'Cancel' : 'Remove') + '</button></div></div>';
+}
+// Clips that failed or were cancelled more than an hour ago fold away under the list.
+const isOld = j => (j.status === 'error' || j.status === 'cancelled') && Date.now() - (j.updated || j.created || 0) > RECENT;
+function renderJobs() {
+  if (!state) return;
+  const opened = new Set([...document.querySelectorAll('.why[open]')].map(d => d.dataset.why));   // keep Details open across redraws
+  const old = state.jobs.filter(isOld), jobs = state.jobs.filter(j => !isOld(j)), some = showAll ? jobs : jobs.slice(0, 6);
+  $('#jobs').innerHTML = jobs.length ? some.map(jobRow).join('') + (jobs.length > some.length ? '<button class="btn small" data-all="1">Show ' + (jobs.length - some.length) + ' more</button>' : '')
+    : '<div class="empty">No clips yet. Paste a link above to start one.</div>';
+  $('#failed').hidden = !old.length; $('#failedTitle').textContent = old.length + (old.length > 1 ? ' older clips that didn\'t finish' : ' older clip that didn\'t finish');
+  $('#failedJobs').innerHTML = old.map(jobRow).join('');
+  document.querySelectorAll('.why').forEach(d => { d.open = opened.has(d.dataset.why); });
+}
+const forget = ids => pipe(ids.flatMap(id => [['LREM', 'cc:queue', 0, id], ['LREM', 'cc:jobs', 0, id], ['DEL', 'cc:job:' + id]]));
+$('#clearFailed').onclick = async () => { try { await forget(state.jobs.filter(isOld).map(j => j.id)); await refresh(); } catch (x) { offline(x); } };
 // ---------------------------------------------------------------- Download / Save to Drive
 const dl = {};   // per file (jobId|name) or per job (Save to Drive): {msg, ready, blob, name}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -243,10 +279,12 @@ async function saveBlob(blob, name) {
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 async function download(key) {
-  if (state.worker && older(state.worker.version, PC_NEEDS)) { alert(OLD_PC); return; }
   const [id, name] = [key.slice(0, key.indexOf('|')), key.slice(key.indexOf('|') + 1)];
   const j = state.jobs.find(x => x.id === id); if (!j) return;
-  if (!pcOnline()) { alert('Crave Clipper isn\'t running on your PC, so it can\'t send the file. Open it there from the Start menu and try again.'); return; }
+  const fail = m => { notes[id] = m; renderJobs(); };
+  delete notes[id];
+  if (state.worker && older(state.worker.version, PC_NEEDS)) { fail(OLD_PC); return; }
+  if (!pcOnline()) { fail('Crave Clipper isn\'t running on your PC, so it can\'t send the file. Open it there from the Start menu and try again.'); return; }
   const set = msg => { dl[key] = { msg }; renderJobs(); };
   try {
     set('Asking your PC...');
@@ -255,20 +293,23 @@ async function download(key) {
     const blob = await fetchFile(req, v, (a, b) => set('Downloading ' + Math.round(100 * a / b) + '%'));
     if (touch) { dl[key] = { ready: true, blob, name: v.name || name }; renderJobs(); }   // a tap is needed to open Save/Share
     else { await saveBlob(blob, v.name || name); delete dl[key]; renderJobs(); }
-  } catch (x) { delete dl[key]; renderJobs(); alert(x.message); }
+  } catch (x) { delete dl[key]; fail(x.message); }
 }
 async function toDrive(id) {
-  if (state.worker && older(state.worker.version, PC_NEEDS)) { alert(OLD_PC); return; }
   const j = state.jobs.find(x => x.id === id); if (!j) return;
-  if (!pcOnline()) { alert('Crave Clipper isn\'t running on your PC. Open it there from the Start menu and try again.'); return; }
+  const fail = m => { notes[id] = m; renderJobs(); };
+  delete notes[id];
+  if (state.worker && older(state.worker.version, PC_NEEDS)) { fail(OLD_PC); return; }
+  if (!pcOnline()) { fail('Crave Clipper isn\'t running on your PC. Open it there from the Start menu and try again.'); return; }
   dl[id] = { msg: 'Saving to Drive...' }; renderJobs();
   try { const req = await ask('drive', j); await waitFor(req); redis('DEL', 'cc:send:' + req).catch(() => { }); }
-  catch (x) { alert(x.message); }
+  catch (x) { fail(x.message); }
   delete dl[id]; await refresh();
 }
 
-$('#jobs').addEventListener('click', async e => {
+async function jobClick(e) {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.all) { showAll = true; renderJobs(); return; }
   if (b.dataset.get) { download(b.dataset.get); return; }
   if (b.dataset.drive) { toDrive(b.dataset.drive); return; }
   if (b.dataset.save) { const d = dl[b.dataset.save]; if (d && d.blob) { await saveBlob(d.blob, d.name); delete dl[b.dataset.save]; renderJobs(); } return; }
@@ -284,35 +325,39 @@ $('#jobs').addEventListener('click', async e => {
         j.status = 'cancelled'; j.stage = 'Cancelling'; await saveJob(j); await redis('LREM', 'cc:queue', 0, j.id);
       } else {
         if (!confirm('Remove this clip from the list? The files stay on your PC (and in Drive if you saved them there).')) return;
-        await pipe([['LREM', 'cc:queue', 0, b.dataset.remove], ['LREM', 'cc:jobs', 0, b.dataset.remove], ['DEL', 'cc:job:' + b.dataset.remove]]);
+        await forget([b.dataset.remove]);
       }
     }
     if (b.dataset.load) {
       const j = state.jobs.find(x => x.id === b.dataset.load);
-      if (j) { TL.close(); $('#url').value = j.url || j.file || ''; $('#start').value = TL.exact(j.start); $('#end').value = TL.exact(j.end); $('#name').value = j.name; $('#thumb').value = j.thumb != null ? TL.exact(j.thumb) : ''; $('#thumbOnly').checked = !!j.thumbOnly; $('#thumbOnly').onchange(); fmts = new Set(arr(j.formats)); mode = j.mode; quality = j.quality || '1080'; setChips(); preview(false); if (arr(j.scenes).length) TL.open(j.scenes); else window.scrollTo({ top: 0, behavior: 'smooth' }); }
+      if (j) { TL.close(); $('#url').value = j.url || j.file || ''; $('#start').value = TL.exact(j.start); $('#end').value = TL.exact(j.end); $('#name').value = j.name; $('#thumb').value = j.thumb != null ? TL.exact(j.thumb) : ''; $('#thumbOnly').checked = !!j.thumbOnly; $('#thumbOnly').onchange(); fmts = new Set(arr(j.formats)); mode = j.mode; quality = j.quality || '1080'; setChips(); openVideo(arr(j.scenes).length ? arr(j.scenes) : null); window.scrollTo({ top: 0, behavior: 'smooth' }); }
     }
     await refresh();
-  } catch (x) { alert(x.message); }
-});
+  } catch (x) { offline(x); }
+}
+$('#jobs').addEventListener('click', jobClick); $('#failedJobs').addEventListener('click', jobClick);
 
+// The PC's key expires an hour after Crave Clipper closes, so a missing key usually means "closed", not "never connected".
+function pcKnown() {
+  try { if (state.worker) localStorage.setItem('cc_pc', '1'); if (localStorage.getItem('cc_pc')) return true; } catch (e) { }
+  return !!state.worker || state.jobs.some(j => j.status === 'done');
+}
 function renderPc() {
-  const w = state.worker, online = w && (Date.now() - w.lastSeen) < 60000;
-  const el = $('#pc');
-  el.className = 'pcstat ' + (online ? 'on' : 'off');
-  el.innerHTML = '<i></i>' + (online ? (w.ready ? 'PC connected' : 'PC setting up its tools') : (w ? 'PC offline' : 'PC not connected'));
-  const waiting = (state.jobs || []).some(j => j.status === 'queued');
-  const old = online && older(w.version, PC_NEEDS);
-  $('#pcBanner').hidden = !(!online && waiting) && !!w && !old;
-  $('#pcBanner').innerHTML = !w
-    ? 'Your PC isn\'t connected yet. Install Crave Clipper on it, then open <b>Settings</b> here and click <b>Connect this PC</b> on the PC.'
-    : old ? 'Your PC has Crave Clipper ' + esc(w.version) + '. Quality choices, Download and Save to Drive need ' + PC_NEEDS + ' or newer. On the PC, right-click the Crave Clipper tray icon and choose <b>Check for updates</b>.'
-    : 'Crave Clipper isn\'t running on your PC. Open it there from the Start menu and your waiting clips will start.';
+  const w = state.worker, online = pcOnline(), known = pcKnown(), old = online && older(w.version, PC_NEEDS);
+  $('#pc').className = 'pcstat ' + (online ? 'on' : 'off');
+  $('#pc').innerHTML = '<i></i>' + (online ? (w.ready ? 'PC ready' : 'PC setting up its tools') : known ? 'Crave Clipper is closed on your PC' : 'PC not connected');
+  $('#pcBanner').hidden = known && !old;
+  $('#pcBanner').innerHTML = old ? 'Your PC has Crave Clipper ' + esc(w.version) + ', which is too old for this page. On the PC, right-click its tray icon and choose <b>Check for updates</b>.'
+    : 'Connect your PC once: install Crave Clipper on it, then open <b>Settings</b> here, on that PC, and click <b>Connect this PC</b>.';
 }
 
+// Losing the connection for a moment is normal; say so up top, and only if it lasts.
+let misses = 0;
+function offline(x) { $('#pc').className = 'pcstat off'; $('#pc').innerHTML = '<i></i>' + esc(x.message); }
 async function refresh() {
   clearTimeout(timer);
   try {
-    const [ids, worker] = await pipe([['LRANGE', 'cc:jobs', 0, 49], ['GET', 'cc:worker']]);
+    const [ids, worker, ttl] = await pipe([['LRANGE', 'cc:jobs', 0, 49], ['GET', 'cc:worker'], ['TTL', 'cc:worker']]);
     let jobs = [];
     if (ids && ids.length) {
       const vals = await redis('MGET', ...ids.map(i => 'cc:job:' + i));
@@ -320,11 +365,13 @@ async function refresh() {
       vals.forEach((v, i) => { if (v) jobs.push(JSON.parse(v)); else gone.push(ids[i]); });
       if (gone.length) pipe(gone.map(g => ['LREM', 'cc:jobs', 0, g])).catch(() => { });
     }
-    state = { jobs, worker: worker ? JSON.parse(worker) : null };
-    $('#err').textContent = '';
+    const w = worker ? JSON.parse(worker) : null;
+    // the PC renews this key for an hour each time, so its age doesn't depend on the two clocks agreeing
+    if (w && ttl > 0) w.lastSeen = Date.now() - (3600 - ttl) * 1000;
+    state = { jobs, worker: w }; misses = 0;
     renderPc(); renderJobs();
-  } catch (x) { if (store.get()) $('#err').textContent = x.message; }
-  const busy = state && (state.jobs || []).some(j => j.status === 'running' || j.status === 'queued');
+  } catch (x) { if (store.get() && ++misses > 1) offline(x); }
+  const busy = misses || TL.waiting || state && state.jobs.some(j => j.status === 'running' || j.status === 'queued');
   timer = setTimeout(() => { if (!document.hidden) refresh(); else timer = setTimeout(refresh, 15000); }, busy ? 3000 : 20000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state) refresh(); });
@@ -336,7 +383,7 @@ $('#openSettings').onclick = () => {
 };
 $('#sClose').onclick = () => $('#settings').close();
 
-// ---------------------------------------------------------------- links from Claude (?url=...&start=...&go=1)
+// ---------------------------------------------------------------- links from Claude (?url=...&start=...&end=...)
 function applyParams(p) {
   if (p.get('url')) $('#url').value = p.get('url');
   if (p.get('start')) $('#start').value = p.get('start');
@@ -347,9 +394,11 @@ function applyParams(p) {
   if (p.get('formats')) { const f = p.get('formats').split(',').map(x => x.trim().replace(':', 'x')).filter(x => ['16x9', '4x5', '9x16'].includes(x)); if (f.length) fmts = new Set(f); }
   if (p.get('mode') === 'fit' || p.get('mode') === 'crop') mode = p.get('mode');
   if (QUALITIES[p.get('quality')]) quality = p.get('quality');
-  setChips(); preview(false);
+  if ($('#thumb').value) $('#more').open = true;
+  setChips(); openVideo();
   history.replaceState(null, '', location.pathname);
-  if (p.get('go') === '1') submit(); else if (p.get('timeline') === '1') TL.open();
+  // Links used to cut straight away with go=1. Now every link opens the preview and the timeline first,
+  // and nothing is cut until Clip it is pressed.
 }
 
 async function start() {

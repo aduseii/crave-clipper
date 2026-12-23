@@ -10,86 +10,90 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
 <style>
-:root{--bg:#0d0b12;--panel:#17141f;--panel2:#1f1b2a;--line:#2c2738;--text:#f3f0f8;--muted:#a39cb3;--a1:#ff4d6d;--a2:#7c3aed;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444}
+:root{--bg:#0e0d12;--panel:#17151d;--panel2:#221f2a;--line:#2e2a38;--line2:#4a4458;--text:#f3f0f8;--muted:#a8a1b6;--accent:#e11d48;--ok:#22c55e;--font:'Plus Jakarta Sans',system-ui,'Segoe UI',sans-serif}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;background:radial-gradient(1200px 600px at 10% -10%,#2a1640 0,transparent 60%),var(--bg);color:var(--text);font:15px/1.5 'Plus Jakarta Sans',system-ui,'Segoe UI',sans-serif;min-height:100vh}
-.wrap{max-width:1120px;margin:0 auto;padding:28px 20px 60px}
-header{display:flex;align-items:center;gap:14px;margin-bottom:22px}
-.logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,var(--a1),var(--a2));display:grid;place-items:center;box-shadow:0 6px 24px #7c3aed55}
-.logo svg{width:18px;height:18px;margin-left:3px}
-h1{font-size:22px;margin:0;font-weight:800;letter-spacing:-.02em}
-.sub{color:var(--muted);font-size:13px}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 var(--font);min-height:100vh}
+.wrap{max-width:1200px;margin:0 auto;padding:20px 20px 64px}
+header{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.logo{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#ff4d6d,#7c3aed);display:grid;place-items:center;flex:none}
+.logo svg{width:16px;height:16px;margin-left:3px}
+h1{font-size:20px;margin:0;font-weight:800;letter-spacing:-.02em}
+h2{font-size:17px;margin:0;font-weight:800}
 .spacer{flex:1}
-.btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:10px;padding:9px 14px;font:600 14px inherit;font-family:inherit;cursor:pointer}
-.btn:hover{border-color:#4a4260}
-.btn.primary{border:0;background:linear-gradient(135deg,var(--a1),var(--a2));padding:12px 20px;font-size:15px;box-shadow:0 6px 20px #ff4d6d33}
-.btn.primary:disabled{opacity:.5;cursor:default}
-.btn.small{padding:6px 10px;font-size:13px}
-.grid{display:grid;grid-template-columns:1.1fr 1fr;gap:20px}
-@media(max-width:900px){.grid{grid-template-columns:1fr}}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px}
-label{display:block;font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:0 0 6px}
-input[type=text],select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:11px 12px;font:500 15px inherit;font-family:inherit;outline:none}
-input[type=text]:focus,select:focus{border-color:var(--a2)}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
-.field{margin-top:14px}
+button,input,select{font-family:var(--font)}
+button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #fb7185;outline-offset:2px}
+.btn{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:10px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block;line-height:20px}
+.btn:hover{border-color:var(--line2)}
+.btn[disabled]{opacity:.45;cursor:default}
+.btn.primary{border-color:var(--accent);background:var(--accent);color:#fff}
+.btn.primary:hover{background:#c81a40}
+.btn.big{width:100%;padding:14px 20px;font-size:16px;font-weight:700}
+.btn.small{padding:7px 12px;font-size:13px}
+.btn.quiet{background:none;border-color:transparent;color:var(--muted)}.btn.quiet:hover{color:var(--text);background:var(--panel2)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+label,.label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin:0 0 6px}
+input[type=text],input[type=password],select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:11px 12px;font-size:16px;font-weight:500}
+input::placeholder{color:#6f687e}
+#url{padding:14px 16px}
+.field{margin-top:16px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .chips{display:flex;gap:8px;flex-wrap:wrap}
-.chip{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:7px 14px;cursor:pointer;font-weight:600;font-size:14px;user-select:none}
-.chip.on{border-color:transparent;background:linear-gradient(135deg,#ff4d6d33,#7c3aed44);box-shadow:inset 0 0 0 1px #a78bfa}
-.hint{color:var(--muted);font-size:12.5px;margin-top:6px}
-.preview{aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden;border:1px solid var(--line);display:grid;place-items:center;color:var(--muted)}
+.chip{border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:10px;padding:9px 14px;cursor:pointer;font-weight:600;font-size:14px;line-height:20px}
+.chip:hover{border-color:var(--line2)}
+.chip.on{border-color:#fb7185;background:#3a1522}
+.hint{color:var(--muted);font-size:13px;margin-top:6px}
+.err{color:#fca5a5;margin-top:10px;font-size:14px;font-weight:600}.err:empty{display:none}
+.banner{background:#2a2112;border:1px solid #6b4f12;color:#fcd34d;border-radius:10px;padding:12px 16px;margin-bottom:16px;font-weight:600}
+.dim{opacity:.4;pointer-events:none}
+.check{display:flex;align-items:center;gap:8px;margin:12px 0 0;font-size:14px;font-weight:600;color:var(--text)}
+.pcstat{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:var(--muted)}
+.pcstat i{width:8px;height:8px;border-radius:50%;background:#6b6478}.pcstat.on i{background:var(--ok)}.pcstat.on{color:#bbf7d0}
+
+.work{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:16px;margin-top:16px}
+.work>*{min-width:0}
+.work .tl{grid-column:1/-1}
+.preview{aspect-ratio:16/9;background:#000;border-radius:10px;overflow:hidden;display:grid;place-items:center;color:var(--muted);text-align:center}
+#pvMsg{padding:16px}
 .preview iframe,#player{width:100%;height:100%;border:0}
-.len{margin-top:10px;color:var(--muted);font-size:13px}
-.err{color:#fca5a5;margin-top:10px;font-size:14px;min-height:1px}
-.banner{background:#2a2112;border:1px solid #6b4f12;color:#fcd34d;border-radius:12px;padding:12px 14px;margin-bottom:18px;font-weight:600}
-.banner.bad{background:#2a1215;border-color:#7f1d1d;color:#fca5a5}
-h2{font-size:16px;margin:28px 0 12px;font-weight:800}
-.job{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px}
-.jtop{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.jname{font-weight:700;flex:1;min-width:200px}
-.pill{font-size:12px;font-weight:700;border-radius:999px;padding:3px 10px;background:var(--panel2);color:var(--muted)}
-.pill.running{color:#c4b5fd;background:#2e2350}.pill.done{color:#86efac;background:#12301f}.pill.error{color:#fca5a5;background:#3a1518}
-.jmeta{color:var(--muted);font-size:13px;margin-top:4px}
-.bar{height:6px;background:var(--bg);border-radius:6px;overflow:hidden;margin-top:10px}
-.bar>i{display:block;height:100%;background:linear-gradient(90deg,var(--a1),var(--a2));transition:width .4s}
-.jerr{color:#fca5a5;font-size:13px;margin-top:8px;word-break:break-word}
-.outs{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-.files{margin-top:8px;font-size:13px;color:var(--muted)}.files b{color:var(--text);font-weight:600}
-.empty{color:var(--muted);padding:18px;text-align:center;border:1px dashed var(--line);border-radius:14px}
-dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:22px;width:min(560px,92vw)}
+.side{display:flex;flex-direction:column}
+.side .go{margin-top:auto;padding-top:16px}
+#len{margin-top:8px;font-size:14px;font-weight:700}
+details summary{cursor:pointer;font-size:14px;font-weight:600;color:var(--muted)}
+details summary:hover{color:var(--text)}
+details summary b{color:var(--text);font-weight:600}
+details[open] summary{margin-bottom:12px}
+
+.clips{margin-top:32px}
+.cliphead{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:12px}.cliphead .hint{margin:0}
+.job{display:flex;align-items:center;gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:8px}
+.job .pic{width:104px;aspect-ratio:16/9;border-radius:8px;background:var(--panel2);object-fit:cover;flex:none}
+.jbody{flex:1;min-width:0}
+.jname{font-weight:700;overflow-wrap:anywhere}
+.jmeta{color:var(--muted);font-size:13px}
+.jnote{font-size:13px;font-weight:600;margin-top:2px;color:#fca5a5}
+.jstage{font-size:13px;font-weight:600;margin-top:2px;color:#fcd34d}
+.bar{height:6px;background:var(--bg);border-radius:6px;overflow:hidden;margin-top:8px}
+.bar>i{display:block;height:100%;background:var(--accent);transition:width .4s}
+.outs{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:58%}
+.why{margin-top:4px;font-size:12px}.why summary{font-size:12px}.why[open] summary{margin-bottom:4px}.why div{color:var(--muted);overflow-wrap:anywhere}
+.empty{color:var(--muted);padding:24px;text-align:center;border:1px dashed var(--line);border-radius:12px}
+#failed{margin-top:12px}#failed>summary{padding:8px 0}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:24px;width:min(520px,92vw)}
 dialog::backdrop{background:#000a}
-.check{display:flex;align-items:center;gap:8px;margin-top:14px;font-weight:600}
-.tin{display:flex;gap:8px}.tin input{flex:1;min-width:0}
-.dim{opacity:.4;pointer-events:none}
-
-.check{display:flex;align-items:center;gap:8px;margin-top:14px;font-weight:600}
-.tin{display:flex;gap:8px}.tin input{flex:1;min-width:0}
-.dim{opacity:.4;pointer-events:none}
-.preview iframe,#player{width:100%;height:100%;border:0}
-a.btn{text-decoration:none;display:inline-block}
-.dl{border-color:#4a3a6e}
-.ask{margin-top:10px;font-weight:600;font-size:14px}.ask+.outs{margin-top:6px}
-.btn[disabled]{opacity:.6;cursor:default}
-.thumbs{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.thumbs img{height:90px;border-radius:8px;border:1px solid var(--line);display:block}
-.pcstat{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:700;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:7px 12px;background:var(--panel)}
-.pcstat i{width:8px;height:8px;border-radius:50%;background:#6b6478}.pcstat.on i{background:var(--ok);box-shadow:0 0 8px var(--ok)}.pcstat.on{color:#bbf7d0}
-.pill.cancelled{color:#fcd34d;background:#33270e}
 #login{min-height:100vh;display:grid;place-items:center;padding:20px}
-.lcard{width:min(400px,100%)}
-.lcard h1{margin:14px 0 6px}
-input[type=password]{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:12px;font:500 16px inherit;font-family:inherit;outline:none}
-input[type=password]:focus{border-color:var(--a2)}
-@media(max-width:600px){header{flex-wrap:wrap}.wrap{padding:18px 14px 50px}.row{grid-template-columns:1fr}}
+.lcard{width:min(400px,100%);padding:24px}.lcard h1{margin:16px 0 4px}
 
-/* timeline editor */
-.tl{margin-top:20px}
-.tl button:focus-visible,.tl .chip:focus-visible{outline:2px solid #a78bfa;outline-offset:2px}
-.tl .btn[disabled]{opacity:.45;cursor:default}
-.tlhead{display:flex;align-items:center;gap:10px;margin-bottom:6px}.tlhead h2{margin:0;flex:1}
-.tlmsg{font-size:14px;font-weight:600;color:#c4b5fd}.tlmsg:empty{display:none}.tlmsg.bad{color:#fca5a5}
+/* timeline */
+.tlhead{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-height:34px}
+#tlStat{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#tlStat.big{min-height:118px;margin-top:12px;justify-content:center;text-align:center;border:1px dashed var(--line);border-radius:10px;padding:16px;background:var(--bg)}
+#tlStat.busy::before{content:"";width:16px;height:16px;border-radius:50%;border:2px solid var(--line2);border-top-color:#fb7185;animation:spin .9s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){#tlStat.busy::before{animation-duration:3s}}
+.tlmsg{font-size:14px;font-weight:600;color:var(--text);max-width:640px}.tlmsg:empty{display:none}.tlmsg.bad{color:#fca5a5}
 .tlbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
-.tlover{margin-top:14px}
+.tlover{margin-top:12px}
 #tlOverBox{position:relative;height:46px;touch-action:none;cursor:pointer;user-select:none;-webkit-user-select:none}
 #tlOverCanvas{width:100%;height:46px;display:block;border-radius:8px}
 #tlMarks{position:absolute;inset:0;pointer-events:none}
@@ -100,10 +104,8 @@ input[type=password]:focus{border-color:var(--a2)}
 #tlWin i{position:absolute;top:0;bottom:0;width:14px;cursor:ew-resize}#tlWin i[data-w=a]{left:-9px}#tlWin i[data-w=b]{right:-9px}
 #tlPeek{position:absolute;bottom:56px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px;text-align:center;font-size:12px;font-weight:700;z-index:3;pointer-events:none}
 #tlPeek canvas{display:block;width:160px;height:90px;border-radius:5px}
-.tlmain{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:20px;margin-top:18px}
-.tlmain>*{min-width:0}
-#tlStageBox{height:360px;background:#000;border-radius:12px;display:grid;place-items:center;overflow:hidden}
-#tlStage{max-width:100%;max-height:360px;display:block}
+#tlStageBox{aspect-ratio:16/9;background:#000;border-radius:10px;overflow:hidden;position:relative}
+#tlStage{position:absolute;inset:0;margin:auto;max-width:100%;max-height:100%;height:100%;display:block}
 #tlStageBox.drag #tlStage{cursor:ew-resize;touch-action:none}
 .tltime{font-weight:800;font-size:17px;font-variant-numeric:tabular-nums;min-width:86px}
 #tlFrame{font-variant-numeric:tabular-nums;font-size:12.5px;color:var(--muted)}
@@ -121,165 +123,147 @@ input[type=password]:focus{border-color:var(--a2)}
 #tlHead{position:absolute;top:0;bottom:0;left:-1px;width:2px;background:#fff;pointer-events:none;box-shadow:0 0 0 1px #0006}
 #tlHead::before{content:"";position:absolute;left:-5px;top:0;border:6px solid transparent;border-top-color:#fff}
 .tlzoom{display:flex;align-items:center;gap:6px;margin-left:auto}.tlzoom input{width:110px}
-.tl input[type=range]{accent-color:#a78bfa}
-#tlList{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}
+input[type=range]{accent-color:#a78bfa}
+#tlList{display:flex;flex-wrap:wrap;gap:8px}
 .tlitem{display:flex;align-items:stretch;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--bg);flex:none}
 .tlitem.on{border-color:#ff4d6d}
-.tlitem button{background:none;border:0;color:var(--text);font:600 14px 'Plus Jakarta Sans',system-ui,sans-serif;padding:9px 11px;cursor:pointer}
+.tlitem button{background:none;border:0;color:var(--text);font:600 14px var(--font);padding:9px 11px;cursor:pointer}
 .tlitem button:hover{background:var(--panel2)}.tlitem button:disabled{opacity:.3;cursor:default;background:none}
-.tlpick{flex:1;text-align:left;font-variant-numeric:tabular-nums}.tlpick b{display:inline-block;min-width:20px;color:#ff8fa3}.tlpick em{font-style:normal;color:var(--muted);font-weight:500;margin-left:4px}
-#tlFrameBox{margin-top:18px}#tlPos{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:13px;color:var(--muted)}#tlPos input{flex:1;min-width:0}
+.tlpick{text-align:left;font-variant-numeric:tabular-nums}.tlpick b{display:inline-block;min-width:20px;color:#ff8fa3}.tlpick em{font-style:normal;color:var(--muted);font-weight:500;margin-left:4px}
+#tlPos{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:13px;color:var(--muted)}#tlPos input{flex:1;min-width:0}
 #tlVideos{position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none}
-@media(max-width:900px){.tlmain{grid-template-columns:minmax(0,1fr)}#tlStageBox{height:auto;max-height:360px}.tl .btn.small{padding:9px 12px}.tlzoom{margin-left:0}}
+@media(max-width:900px){.work{grid-template-columns:minmax(0,1fr)}.work .tl{grid-row:2}.btn.small{padding:10px 12px}.tlzoom{margin-left:0}}
+@media(max-width:600px){.wrap{padding:16px 12px 48px}.card{padding:12px}.job{flex-wrap:wrap}.job .pic{width:80px}.outs{max-width:none;width:100%;justify-content:flex-start}}
 </style>
 </head>
 <body>
 <div id="login" hidden>
   <form class="card lcard" id="loginForm">
-    <div class="logo"><svg viewBox="0 0 10 12" width="18" height="18" style="margin-left:3px"><path d="M0 0L10 6L0 12Z" fill="#fff"/></svg></div>
+    <div class="logo"><svg viewBox="0 0 10 12"><path d="M0 0L10 6L0 12Z" fill="#fff"/></svg></div>
     <h1 id="loginTitle">Unlock Crave Clipper</h1>
-    <div class="hint" id="loginHint" style="margin-bottom:14px"></div>
-    <input type="password" id="pw" autocomplete="current-password" placeholder="Upstash token">
-    <div class="field"><button class="btn primary" id="loginBtn" style="width:100%">Unlock</button></div>
-    <div class="err" id="loginErr"></div>
+    <div class="hint" id="loginHint" style="margin-bottom:16px"></div>
+    <input type="password" id="pw" autocomplete="current-password" placeholder="Upstash token" aria-label="Upstash token">
+    <div class="field"><button class="btn primary big" id="loginBtn">Unlock</button></div>
+    <div class="err" id="loginErr" role="alert"></div>
   </form>
 </div>
 
 <div class="wrap" id="app" hidden>
   <header>
     <div class="logo"><svg viewBox="0 0 10 12"><path d="M0 0L10 6L0 12Z" fill="#fff"/></svg></div>
-    <div><h1>Crave Clipper</h1><div class="sub">Sitcom Crave's in-house clipper</div></div>
+    <h1>Crave Clipper</h1>
     <div class="spacer"></div>
-    <span class="pcstat" id="pc"><i></i>Checking PC</span>
-    <button class="btn" id="openSettings">Settings</button>
+    <span class="pcstat" id="pc" role="status"><i></i>Checking PC</span>
+    <button class="btn small" id="openSettings">Settings</button>
   </header>
 
   <div id="pcBanner" class="banner" hidden></div>
 
-  <div class="grid">
-    <div class="card">
-      <label for="url">YouTube link</label>
-      <input type="text" id="url" placeholder="YouTube link, or a video on your PC (C:\...\video.mp4)" autocomplete="off">
+  <input type="text" id="url" aria-label="Video link" placeholder="Paste a YouTube link, or a video on your PC (C:\...\video.mp4)" autocomplete="off">
+
+  <main class="work" id="work" hidden>
+    <section class="card" aria-label="Video">
+      <div class="preview" id="preview"><div id="pvMsg">The picture shows here once your PC has loaded the video.</div><div id="player" hidden></div></div>
+      <div id="tlStageBox" hidden><canvas id="tlStage"></canvas></div>
+      <div class="tlbar">
+        <button class="btn small" id="tlIn" title="Make the clip start at this moment (I)">Start here</button>
+        <button class="btn small" id="tlOut" title="Make the clip end at this moment (O)">End here</button>
+        <button class="btn small" id="tlResult">Play the clip</button>
+        <span class="chips" id="tlView" hidden><button class="chip" data-v="16x9">16:9</button><button class="chip" data-v="4x5">4:5</button><button class="chip" data-v="9x16">9:16</button></span>
+      </div>
+    </section>
+
+    <aside class="card side" aria-label="Clip settings">
       <div class="row" id="clipTimes">
-        <div><label for="start">Start</label><div class="tin"><input type="text" id="start" placeholder="17:20" inputmode="decimal"><button class="btn small" data-set="start" title="Use the preview's current time">Now</button></div></div>
-        <div><label for="end">End</label><div class="tin"><input type="text" id="end" placeholder="18:45" inputmode="decimal"><button class="btn small" data-set="end" title="Use the preview's current time">Now</button></div></div>
+        <div><label for="start">Start</label><input type="text" id="start" placeholder="17:20" inputmode="text" autocomplete="off"></div>
+        <div><label for="end">End</label><input type="text" id="end" placeholder="18:45" inputmode="text" autocomplete="off"></div>
       </div>
       <div class="hint" id="tlUsing" hidden></div>
-      <div class="field"><button class="btn" id="tlOpen">Open the timeline</button><div class="hint">See the video as frames, pick exact scenes, cut parts out and join scenes. Works for videos on your PC too.</div></div>
+      <div id="len"></div>
+      <div class="field"><label for="name">File name</label><input type="text" id="name" placeholder="Denise Richards plane search" autocomplete="off"></div>
       <div class="field">
-        <label for="thumb">Thumbnail at <span style="text-transform:none;letter-spacing:0;font-weight:500">(optional)</span></label>
-        <div class="tin"><input type="text" id="thumb" placeholder="17:45" inputmode="decimal"><button class="btn small" data-set="thumb" title="Use the preview's current time">Now</button><button class="btn small" id="thumbShow">Show frame</button></div>
-        <div class="hint">Pause the preview on the frame you want and press Now. It can be any moment in the video, not just inside the clip. Saved as a JPG in the same formats.</div>
-        <label class="check" style="text-transform:none;letter-spacing:0;font-size:14px;color:var(--text)"><input type="checkbox" id="thumbOnly"> Thumbnail only (no video)</label>
-      </div>
-      <div class="field"><label for="name">File name</label><input type="text" id="name" placeholder="Denise Richards plane search"></div>
-      <div class="field">
-        <label>Formats</label>
+        <span class="label">Shape</span>
         <div class="chips" id="formats">
-          <span class="chip" data-f="16x9">16:9 original</span>
-          <span class="chip" data-f="4x5">4:5 &middot; 1080&times;1350</span>
-          <span class="chip" data-f="9x16">9:16 &middot; reel</span>
+          <button class="chip" data-f="16x9">16:9</button>
+          <button class="chip" data-f="4x5">4:5</button>
+          <button class="chip" data-f="9x16">9:16 reel</button>
         </div>
       </div>
-      <div class="field">
-        <label>4:5 and 9:16 framing</label>
-        <div class="chips" id="mode">
-          <span class="chip" data-m="fit">Fit &middot; blurred sides, nobody cut off</span>
-          <span class="chip" data-m="crop">Fill &middot; crop to the centre</span>
-        </div>
+      <div class="field" id="modeBox" hidden>
+        <span class="label">Framing in 4:5 and 9:16</span>
+        <div class="chips" id="mode"><button class="chip" data-m="fit">Fit, nobody cut off</button><button class="chip" data-m="crop">Fill</button></div>
       </div>
-      <div class="field">
-        <label>Quality</label>
-        <div class="chips" id="quality">
-          <span class="chip" data-q="best">Best available</span>
-          <span class="chip" data-q="2160">4K</span>
-          <span class="chip" data-q="1440">1440p</span>
-          <span class="chip" data-q="1080">1080p</span>
-          <span class="chip" data-q="720">720p</span>
-          <span class="chip" data-q="480">480p &middot; small file</span>
-        </div>
-        <div class="hint" style="margin-top:6px">Higher quality keeps 4:5 and 9:16 crops sharper. If the video doesn't go that high, you get its best.</div>
+      <div class="field" id="tlFrameBox" hidden>
+        <span class="label" id="tlFrameTitle"></span>
+        <div class="chips" id="tlMode"><button class="chip" data-m="fit">Fit, nobody cut off</button><button class="chip" data-m="crop">Fill</button></div>
+        <div id="tlPos"><span>Left</span><input type="range" id="tlX" min="0" max="100" step="0.5" aria-label="Crop position"><span>Right</span></div>
+        <button class="btn small" id="tlAll" style="margin-top:12px">Use this framing on every scene</button>
       </div>
-      <div class="field" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-        <button class="btn primary" id="go">Clip it</button>
-        <span class="hint">Your PC cuts it, and it shows up below. Then you choose: download it, or save it to Google Drive.</span>
+      <details class="field" id="more">
+        <summary>Thumbnail and quality: <b id="moreText"></b></summary>
+        <label for="thumb">Thumbnail at</label>
+        <div style="display:flex;gap:8px"><input type="text" id="thumb" placeholder="17:45" autocomplete="off"><button class="btn small" id="thumbNow" style="flex:none">Use this moment</button></div>
+        <label class="check"><input type="checkbox" id="thumbOnly"> Thumbnail only, no video</label>
+        <div class="field"><label for="quality">Quality</label>
+          <select id="quality"><option value="best">Best available</option><option value="2160">4K</option><option value="1440">1440p</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p, small file</option></select></div>
+      </details>
+      <div class="go">
+        <button class="btn primary big" id="go">Clip it</button>
+        <div class="err" id="err" role="alert"></div>
       </div>
-      <div class="err" id="err"></div>
-    </div>
-    <div class="card">
-      <label>Preview</label>
-      <div class="preview" id="preview"><div id="pvMsg">Paste a YouTube link to preview the moment.<br>For a video on your PC, open the timeline to see it.</div><div id="player" hidden></div></div>
-      <div class="len" id="len"></div>
-      <div class="field"><button class="btn small" id="replay">Replay the clip</button></div>
-    </div>
-  </div>
+    </aside>
 
-  <section class="card tl" id="tl" hidden aria-label="Timeline">
-    <div class="tlhead"><h2>Timeline</h2><button class="btn small" id="tlRetry" hidden>Try again</button><button class="btn small" id="tlClose">Close</button></div>
-    <div class="tlmsg" id="tlMsg" role="status"></div>
-    <div class="tlover" id="tlOver" hidden>
-      <div id="tlOverBox"><canvas id="tlOverCanvas"></canvas><div id="tlMarks"></div><div id="tlWin"><i data-w="a"></i><i data-w="b"></i></div><div id="tlPeek" hidden><canvas width="160" height="90"></canvas><span></span></div></div>
-      <div class="tlbar"><button class="btn small" id="tlLoad">Load this part</button><span class="hint" style="margin:0"><b id="tlWinText" style="color:var(--text)"></b>. Drag the white box to another part of the video, up to 10 minutes at a time.</span></div>
-    </div>
-    <div id="tlEdit" hidden>
-      <div class="tlmain">
-        <div>
-          <div id="tlStageBox"><canvas id="tlStage"></canvas></div>
-          <div class="tlbar">
-            <button class="btn small" id="tlPlay">Play</button>
-            <button class="btn small" id="tlBack" title="One frame back (left arrow)">&minus;1 frame</button>
-            <button class="btn small" id="tlFwd" title="One frame forward (right arrow)">+1 frame</button>
-            <button class="btn small" id="tlPrev" title="Previous shot (up arrow)">Previous shot</button>
-            <button class="btn small" id="tlNext" title="Next shot (down arrow)">Next shot</button>
-            <span class="tltime" id="tlTime"></span><span id="tlFrame"></span>
-          </div>
-        </div>
-        <div>
-          <label>Scenes, in playing order <span id="tlTotal" style="text-transform:none;letter-spacing:0;font-weight:600;margin-left:6px"></span></label>
-          <div id="tlList"></div>
-          <div class="tlbar"><button class="btn small" id="tlResult">Play the result</button>
-            <span class="chips" id="tlView"><span class="chip" data-v="16x9">16:9</span><span class="chip" data-v="4x5">4:5</span><span class="chip" data-v="9x16">9:16</span></span></div>
-          <div id="tlFrameBox">
-            <label id="tlFrameTitle"></label>
-            <div class="chips" id="tlMode"><span class="chip" data-m="fit">Fit</span><span class="chip" data-m="crop">Fill</span></div>
-            <div id="tlPos"><span>Left</span><input type="range" id="tlX" min="0" max="100" step="0.5" aria-label="Crop position"><span>Right</span></div>
-            <button class="btn small" id="tlAll" style="margin-top:12px">Use this framing on every scene</button>
-          </div>
-        </div>
+    <section class="card tl" id="tl" aria-label="Timeline">
+      <div class="tlhead"><h2>Timeline</h2>
+        <span class="tltime" id="tlTime" data-tl hidden></span><span id="tlFrame" data-tl hidden></span>
       </div>
-      <div id="tlScroll"><div id="tlInner"><canvas id="tlCanvas"></canvas><div id="tlScenes"></div><div id="tlHead"></div></div></div>
-      <div class="tlbar">
-        <button class="btn small" id="tlAdd" title="A">Add this shot</button>
-        <button class="btn small" id="tlIn" title="I">Start here</button>
-        <button class="btn small" id="tlOut" title="O">End here</button>
-        <button class="btn small" id="tlSplit" title="S">Split</button>
-        <button class="btn small" id="tlDel" title="Delete">Remove scene</button>
-        <button class="btn small" id="tlUndo" title="Ctrl+Z">Undo</button>
-        <button class="btn small" id="tlThumb">Use frame as thumbnail</button>
-        <span class="tlzoom"><button class="btn small" id="tlZoomOut" aria-label="Zoom out">&minus;</button><input type="range" id="tlZoom" min="0" max="100" step="0.5" value="0" aria-label="Zoom"><button class="btn small" id="tlZoomIn" aria-label="Zoom in">+</button></span>
+      <div id="tlStat" class="big"><span class="tlmsg" id="tlMsg" role="status"></span><button class="btn small" id="tlRetry" hidden>Try again</button></div>
+      <div class="tlover" id="tlOver" hidden>
+        <div id="tlOverBox"><canvas id="tlOverCanvas"></canvas><div id="tlMarks"></div><div id="tlWin"><i data-w="a"></i><i data-w="b"></i></div><div id="tlPeek" hidden><canvas width="160" height="90"></canvas><span></span></div></div>
+        <div class="tlbar"><button class="btn small" id="tlLoad">Show this part</button><span class="hint" style="margin:0">Whole video. The white box is the part shown below: <b id="tlWinText" style="color:var(--text)"></b></span></div>
       </div>
-      <div class="hint">Yellow lines are where the picture cuts to a new shot; handles snap to them. To cut something out of the middle, press Split before it and after it, then remove the piece in between.</div>
-      <div class="field"><button class="btn primary" id="tlGo">Clip it</button></div>
-    </div>
-    <div id="tlVideos" aria-hidden="true"></div>
+      <div id="tlEdit" hidden>
+        <div id="tlScroll"><div id="tlInner"><canvas id="tlCanvas"></canvas><div id="tlScenes"></div><div id="tlHead"></div></div></div>
+        <div class="tlbar">
+          <button class="btn small" id="tlPlay" title="Space">Play</button>
+          <button class="btn small" id="tlBack" title="One frame back (left arrow)">&minus;1 frame</button>
+          <button class="btn small" id="tlFwd" title="One frame forward (right arrow)">+1 frame</button>
+          <button class="btn small" id="tlPrev" title="Previous shot (up arrow)">Previous shot</button>
+          <button class="btn small" id="tlNext" title="Next shot (down arrow)">Next shot</button>
+          <span class="tlzoom"><button class="btn small" id="tlZoomOut" aria-label="Zoom out">&minus;</button><input type="range" id="tlZoom" min="0" max="100" step="0.5" value="0" aria-label="Zoom"><button class="btn small" id="tlZoomIn" aria-label="Zoom in">+</button></span>
+        </div>
+        <div class="tlbar">
+          <button class="btn small" id="tlSplit" title="Cut the scene in two at the white line (S)">Split</button>
+          <button class="btn small" id="tlAdd" title="Add the shot under the white line as another scene (A)">Add a scene</button>
+          <button class="btn small" id="tlDel" title="Delete">Remove scene</button>
+          <button class="btn small" id="tlUndo" title="Ctrl+Z">Undo</button>
+          <button class="btn small" id="tlThumb">Use frame as thumbnail</button>
+        </div>
+        <div id="tlScenesBox" hidden class="field"><span class="label">Scenes, in playing order. <span id="tlTotal"></span></span><div id="tlList"></div></div>
+        <div class="hint">Drag the red edges to set the clip. This picture is a small copy; the clip is cut from the full-quality video. To take out a middle part, Split before and after it, then remove that piece.</div>
+      </div>
+      <div id="tlVideos" aria-hidden="true"></div>
+    </section>
+  </main>
+
+  <section class="clips">
+    <div class="cliphead"><h2 id="jobsTitle">Your clips</h2><span class="hint">Also saved on your PC in Videos\Sitcom Crave Clips. This list keeps 8 days.</span></div>
+    <div id="jobs"></div>
+    <details id="failed" hidden><summary id="failedTitle"></summary><div id="failedJobs"></div><button class="btn small" id="clearFailed">Clear these</button></details>
   </section>
-
-  <h2 id="jobsTitle">Clips</h2>
-  <div class="hint" style="margin:-6px 0 12px">Finished clips are kept on your PC in Videos\Sitcom Crave Clips. Press <b>Download</b> to get a file on this device (your PC has to be on), or <b>Save to Drive</b> to put the clip in Google Drive &rsaquo; Crave Clipper &rsaquo; Clips. The list here keeps the last 8 days.</div>
-  <div id="jobs"></div>
 </div>
 
 <dialog id="settings">
-  <h2 style="margin-top:0">Settings</h2>
-  <label>Connect your PC</label>
-  <div class="hint" style="margin-bottom:10px">On the PC that does the clipping, with Crave Clipper installed and running (version 1.2.0 or newer), open this page and click the button. It links the PC to this web app.</div>
-  <a class="btn primary" id="connectLink" href="#" target="_blank" rel="noopener">Connect this PC</a>
-  <div class="field" style="display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap;margin-top:24px">
+  <h2>Settings</h2>
+  <div class="field"><span class="label">Connect your PC</span>
+  <div class="hint" style="margin-bottom:12px">On the PC that does the clipping, with Crave Clipper running, open this page and click the button. You only do this once.</div>
+  <a class="btn primary" id="connectLink" href="#" target="_blank" rel="noopener">Connect this PC</a></div>
+  <div class="field" style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:24px">
     <button class="btn" id="logout">Lock this device</button>
     <button class="btn" id="sClose">Close</button>
   </div>
 </dialog>
-<script src="timeline.js?v=1.6.1"></script>
-<script src="app.js?v=1.6.1"></script>
+<script src="timeline.js?v=1.7.0"></script>
+<script src="app.js?v=1.7.0"></script>
 </body>
 </html>
