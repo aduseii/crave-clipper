@@ -13,7 +13,7 @@
 //   cc:send:<req> {status: sending|ready|done|error, done, chunks, size, name, error}
 //   cc:file:<req>:<n> base64 piece n of the file
 const DB_URL = 'https://careful-flounder-197339.upstash.io';
-const VERSION = '1.7.0';
+const VERSION = '1.7.1';
 const PC_NEEDS = '1.4.0';   // Download, Save to Drive and quality need this on the PC
 const older = (a, b) => { a = String(a || '0').split('.').map(Number); b = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
 const OLD_PC = 'Your PC is running an older Crave Clipper, so it can\'t do this yet. On the PC, right-click the Crave Clipper tray icon and choose Check for updates (or close and reopen it).';
@@ -232,7 +232,24 @@ function renderJobs() {
   document.querySelectorAll('.why').forEach(d => { d.open = opened.has(d.dataset.why); });
 }
 const forget = ids => pipe(ids.flatMap(id => [['LREM', 'cc:queue', 0, id], ['LREM', 'cc:jobs', 0, id], ['DEL', 'cc:job:' + id]]));
-$('#clearFailed').onclick = async () => { try { await forget(state.jobs.filter(isOld).map(j => j.id)); await refresh(); } catch (x) { offline(x); } };
+// Removing is instant and never asks; Undo puts the clips back for a few seconds after.
+let removed = [], undoTimer;
+async function removeClips(jobs) {
+  if (!jobs.length) return;
+  const ids = jobs.map(j => j.id);
+  state.jobs = state.jobs.filter(j => !ids.includes(j.id)); renderJobs();
+  await forget(ids);
+  removed = jobs; $('#undoText').textContent = jobs.length > 1 ? jobs.length + ' clips removed' : 'Clip removed'; $('#undoBar').hidden = false;
+  clearTimeout(undoTimer); undoTimer = setTimeout(() => { $('#undoBar').hidden = true; removed = []; }, 8000);
+}
+$('#undo').onclick = async () => {
+  const back = removed; removed = []; clearTimeout(undoTimer); $('#undoBar').hidden = true;
+  try {
+    await pipe(back.flatMap(j => [['SET', 'cc:job:' + j.id, JSON.stringify(j), 'EX', JOB_TTL], ['LPUSH', 'cc:jobs', j.id], ...(j.status === 'queued' ? [['RPUSH', 'cc:queue', j.id]] : [])]));
+    await refresh();
+  } catch (x) { offline(x); }
+};
+$('#clearFailed').onclick = async () => { try { await removeClips(state.jobs.filter(isOld)); await refresh(); } catch (x) { offline(x); } };
 // ---------------------------------------------------------------- Download / Save to Drive
 const dl = {};   // per file (jobId|name) or per job (Save to Drive): {msg, ready, blob, name}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -324,8 +341,7 @@ async function jobClick(e) {
         // the PC stops it on its next progress report
         j.status = 'cancelled'; j.stage = 'Cancelling'; await saveJob(j); await redis('LREM', 'cc:queue', 0, j.id);
       } else {
-        if (!confirm('Remove this clip from the list? The files stay on your PC (and in Drive if you saved them there).')) return;
-        await forget([b.dataset.remove]);
+        await removeClips([j || state.jobs.find(x => x.id === b.dataset.remove)].filter(Boolean));
       }
     }
     if (b.dataset.load) {
@@ -365,6 +381,7 @@ async function refresh() {
       vals.forEach((v, i) => { if (v) jobs.push(JSON.parse(v)); else gone.push(ids[i]); });
       if (gone.length) pipe(gone.map(g => ['LREM', 'cc:jobs', 0, g])).catch(() => { });
     }
+    jobs.sort((a, b) => (b.created || 0) - (a.created || 0));    // an undone removal goes back to its place
     const w = worker ? JSON.parse(worker) : null;
     // the PC renews this key for an hour each time, so its age doesn't depend on the two clocks agreeing
     if (w && ttl > 0) w.lastSeen = Date.now() - (3600 - ttl) * 1000;
