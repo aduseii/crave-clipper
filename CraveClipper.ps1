@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.6.1'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.7.0'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -46,7 +46,7 @@ $gotLock = $false
 try { $gotLock = $mutex.WaitOne(4000) } catch [System.Threading.AbandonedMutexException] { $gotLock = $true }
 if (-not $gotLock) {
     # already running: just open the page
-    if (-not $Background) { Start-Process $BaseUrl }
+    if (-not $Background) { Start-Process ($BaseUrl + '?open=1') }
     exit
 }
 
@@ -67,7 +67,7 @@ $Defaults = [ordered]@{
     OutDir           = (Join-Path ([Environment]::GetFolderPath('MyVideos')) 'Sitcom Crave Clips')
     QueueDir         = ''
     Cookies          = ''
-    Formats          = @('16x9', '4x5')
+    Formats          = @('16x9')
     Mode             = 'fit'
     AutoStart        = $false     # start with Windows: off unless ticked in Settings (replaces StartWithWindows, which was on)
     LastToolUpdate   = ''
@@ -223,7 +223,7 @@ function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '', [str
     $raw = $d.formats
     if ($raw -is [string]) { $raw = $raw.Split(',') }
     foreach ($f in @($raw)) { $f = ([string]$f).Trim().Replace(':', 'x'); if ($FormatInfo.ContainsKey($f) -and $fmts -notcontains $f) { $fmts += $f } }
-    if ($fmts.Count -eq 0) { $fmts = @($script:S['Formats']) }
+    if ($fmts.Count -eq 0) { $fmts = @('16x9') }
     $mode = [string]$d.mode
     if ($mode -ne 'fit' -and $mode -ne 'crop') { $mode = [string]$script:S['Mode'] }
     $quality = [string]$d.quality
@@ -303,6 +303,24 @@ function Get-SceneChain([string]$f, [string]$mode, [double]$x, [string]$tag, [st
     }
     return ('split[{2}a][{2}b];[{2}a]scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1},boxblur=25:2,eq=brightness=-0.08[{2}c];[{2}b]scale={0}:{1}:force_original_aspect_ratio=decrease[{2}d];[{2}c][{2}d]overlay=(W-w)/2:(H-h)/2,setsar=1' -f $W, $H, $tag)
 }
+# YouTube changes often break an older yt-dlp, and downloads get cut off now and then. So if one fails,
+# update yt-dlp and try once more before giving up. Leftovers are deleted before each try: yt-dlp would
+# take a half-finished file for a finished one.
+function Add-Download($lines, [string]$cmd, [string]$partial) {
+    $script:DownloadNo++
+    $ok = 'got{0}' -f $script:DownloadNo
+    $del = 'del /q {0} >nul 2>nul' -f (Q $partial)
+    if ($partial) { [void]$lines.Add($del) }
+    [void]$lines.Add($cmd)
+    [void]$lines.Add("if not errorlevel 1 goto $ok")
+    [void]$lines.Add('echo STAGE Updating the downloader and trying again')
+    [void]$lines.Add(('{0} -U >nul 2>nul' -f (Q (Join-Path $BinDir 'yt-dlp.exe'))))
+    if ($partial) { [void]$lines.Add($del) }
+    [void]$lines.Add($cmd)
+    [void]$lines.Add('if errorlevel 1 goto fail')
+    [void]$lines.Add(":$ok")
+}
+$script:DownloadNo = 0
 function Get-DownloadLine([string]$url, [string]$fmtArgs, [double]$from, [double]$to, [string]$outTemplate) {
     $cookie = ''
     if ($script:S['Cookies']) { $cookie = '--cookies-from-browser ' + [string]$script:S['Cookies'] + ' ' }
@@ -350,8 +368,7 @@ function Start-SceneClip($j, [string]$local) {
             $g = $groups[$n]; $temps += $g.path
             $what = 'Downloading the clip'; if ($groups.Count -gt 1) { $what = 'Downloading part {0} of {1}' -f ($n + 1), $groups.Count }
             [void]$lines.Add("echo STAGE $what")
-            [void]$lines.Add((Get-DownloadLine $j.url $ytFmt $g.from $g.to (Join-Path $WorkDir ('{0}.g{1}.%(ext)s' -f $j.id, $n))))
-            [void]$lines.Add('if errorlevel 1 goto fail')
+            Add-Download $lines (Get-DownloadLine $j.url $ytFmt $g.from $g.to (Join-Path $WorkDir ('{0}.g{1}.%(ext)s' -f $j.id, $n))) (Join-Path $WorkDir ('{0}.g{1}.*' -f $j.id, $n))
             [void]$lines.Add(('if not exist {0} goto fail' -f (Q $g.path)))
             # joining needs sound in every piece: give a silent video a silent track
             $mute = Join-Path $WorkDir ('{0}.g{1}.mute.mp4' -f $j.id, $n)
@@ -373,8 +390,7 @@ function Start-SceneClip($j, [string]$local) {
             # the thumbnail moment is outside the scenes: fetch just those two seconds
             $src = Join-Path $WorkDir ($j.id + '.thumb.mp4'); $temps += $src
             [void]$lines.Add('echo STAGE Grabbing the thumbnail frame')
-            [void]$lines.Add((Get-DownloadLine $j.url $ytFmt $t ($t + 2) (Join-Path $WorkDir ($j.id + '.thumb.%(ext)s'))))
-            [void]$lines.Add('if errorlevel 1 goto fail')
+            Add-Download $lines (Get-DownloadLine $j.url $ytFmt $t ($t + 2) (Join-Path $WorkDir ($j.id + '.thumb.%(ext)s'))) (Join-Path $WorkDir ($j.id + '.thumb.*'))
             [void]$lines.Add(('if not exist {0} goto fail' -f (Q $src)))
         }
         [void]$lines.Add('echo STAGE Saving the thumbnail')
@@ -451,9 +467,8 @@ function Start-Clip($j) {
     if ($needClip) {
         $section = '*{0}-{1}' -f ($j.start - $pad).ToString('0.###', $inv), ($j.end + 2).ToString('0.###', $inv)
         [void]$lines.Add('echo STAGE Downloading the clip')
-        [void]$lines.Add(('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
-            $yt, (Q $BinDir), $cookie, $ytFmt, (Q $section), (Q (Join-Path $WorkDir ($j.id + '.raw.%(ext)s'))), (Q $j.url)))
-        [void]$lines.Add('if errorlevel 1 goto fail')
+        Add-Download $lines ('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
+            $yt, (Q $BinDir), $cookie, $ytFmt, (Q $section), (Q (Join-Path $WorkDir ($j.id + '.raw.%(ext)s'))), (Q $j.url)) (Join-Path $WorkDir ($j.id + '.raw.*'))
         [void]$lines.Add(('if not exist {0} goto fail' -f (Q $raw)))
     }
 
@@ -464,9 +479,8 @@ function Start-Clip($j) {
             $src = $tsrc; $ss = 0
             $tsec = '*{0}-{1}' -f $j.thumb.ToString('0.###', $inv), ($j.thumb + 2).ToString('0.###', $inv)
             [void]$lines.Add('echo STAGE Grabbing the thumbnail frame')
-            [void]$lines.Add(('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
-                $yt, (Q $BinDir), $cookie, $ytFmt, (Q $tsec), (Q (Join-Path $WorkDir ($j.id + '.thumb.%(ext)s'))), (Q $j.url)))
-            [void]$lines.Add('if errorlevel 1 goto fail')
+            Add-Download $lines ('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
+                $yt, (Q $BinDir), $cookie, $ytFmt, (Q $tsec), (Q (Join-Path $WorkDir ($j.id + '.thumb.%(ext)s'))), (Q $j.url)) (Join-Path $WorkDir ($j.id + '.thumb.*'))
             [void]$lines.Add(('if not exist {0} goto fail' -f (Q $tsrc)))
         }
         [void]$lines.Add('echo STAGE Saving the thumbnail')
@@ -1066,9 +1080,8 @@ function Start-Prep($a) {
         } elseif ($p.kind -eq 'board') {
             # YouTube already has small frames of every video (the ones it shows over its own seek bar)
             $cookie = ''; if ($script:S['Cookies']) { $cookie = '--cookies-from-browser ' + [string]$script:S['Cookies'] + ' ' }
-            [void]$lines.Add(('{0} --ignore-config --no-playlist --no-warnings --skip-download --encoding utf-8 {1}-f "sb0/bv*/b" --print {2} {3} > {4}' -f (Q (Join-Path $BinDir 'yt-dlp.exe')), $cookie, `
-                (Q '%(.{duration,title,fps,rows,columns,width,height,fragments})j'), (Q $p.url), (Q (Join-Path $WorkDir ($p.id + '.json')))))
-            [void]$lines.Add('if errorlevel 1 goto fail')
+            Add-Download $lines ('{0} --ignore-config --no-playlist --no-warnings --skip-download --encoding utf-8 {1}-f "sb0/bv*/b" --print {2} {3} > {4}' -f (Q (Join-Path $BinDir 'yt-dlp.exe')), $cookie, `
+                (Q '%(.{duration,title,fps,rows,columns,width,height,fragments})j'), (Q $p.url), (Q (Join-Path $WorkDir ($p.id + '.json')))) ''
         } else {
             $s = To-Seconds $a.start; $e = To-Seconds $a.end
             if ($null -eq $s -or $null -eq $e -or $e -le $s) { throw 'Pick a part of the video first.' }
@@ -1082,8 +1095,7 @@ function Start-Prep($a) {
                 $from = [math]::Max(0.0, $s - 2)
                 $src = Join-Path $WorkDir ($p.id + '.raw.mp4'); $ss = $s - $from
                 [void]$lines.Add('echo STAGE Getting this part')
-                [void]$lines.Add((Get-DownloadLine $p.url '-f "b[height<=360]/bv*[height<=480]+ba/b"' $from ($e + 1) (Join-Path $WorkDir ($p.id + '.raw.%(ext)s'))))
-                [void]$lines.Add('if errorlevel 1 goto fail')
+                Add-Download $lines (Get-DownloadLine $p.url '-f "b[height<=360]/bv*[height<=480]+ba/b"' $from ($e + 1) (Join-Path $WorkDir ($p.id + '.raw.%(ext)s'))) (Join-Path $WorkDir ($p.id + '.raw.*'))
                 [void]$lines.Add(('if not exist {0} goto fail' -f (Q $src)))
             }
             $out = Q (Join-Path $WorkDir ($p.id + '.part.mp4'))
@@ -1565,12 +1577,16 @@ async function refresh(){
 
 function prefill(){
   const p=new URLSearchParams(location.search);
+  // linked to the web app: it has the preview and the timeline, so links and the Start menu open it instead
+  if(state.settings.Server&&(p.get('url')||(p.get('open')==='1'&&state.setup==='READY'))){
+    p.delete('open');const q=p.toString();location.replace('https://aduseii.github.io/crave-clipper/'+(q?'?'+q:''));return;
+  }
   if(p.get('connect')==='1'){
     history.replaceState(null,'','/');
     if(confirm('Link this PC to the Crave Clipper web app?\n\nClips you start in the web app will be cut on this PC.'))
       api('/api/connect',{server:p.get('server'),key:p.get('key')}).then(()=>alert('Linked. This PC will now pick up clips from the web app.')).catch(x=>alert(x.message));
   }
-  fmts=new Set(state.settings.Formats||['16x9','4x5']);mode=state.settings.Mode||'fit';
+  fmts=new Set(['16x9']);mode=state.settings.Mode||'fit';
   if(p.get('url'))$('#url').value=p.get('url');
   if(p.get('start'))$('#start').value=p.get('start');
   if(p.get('end'))$('#end').value=p.get('end');
@@ -1582,8 +1598,8 @@ function prefill(){
   if(p.get('mode')==='fit'||p.get('mode')==='crop')mode=p.get('mode');
   if(['best','2160','1440','1080','720','480'].includes(p.get('quality')))quality=p.get('quality');
   setChips();preview(false);
-  if(p.get('go')==='1'){history.replaceState(null,'','/');submit()}
-  else if(location.search)history.replaceState(null,'','/');
+  // links fill the form and wait for Clip it, so there's time to check them
+  if(location.search)history.replaceState(null,'','/');
 }
 
 $('#timeline').onclick=()=>{
@@ -1795,7 +1811,8 @@ $script:tray.Text = $App
 $script:tray.Visible = $true
 $script:LastDoneFile = $null
 
-function Open-Page { Start-Process $BaseUrl }
+# open=1: once this PC is linked, the page goes straight to the web app (one place for everything)
+function Open-Page { Start-Process ($BaseUrl + '?open=1') }
 function Open-Clips {
     $dir = [string]$script:S['OutDir']
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
@@ -1803,8 +1820,8 @@ function Open-Clips {
 }
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-[void]$menu.Items.Add('Open the web app', $null, { if ($script:S['Server']) { Start-Process ([string]$script:S['Server']) } else { Open-Page } })
-[void]$menu.Items.Add('Open this PC''s clipper page', $null, { Open-Page })
+[void]$menu.Items.Add('Open the web app', $null, { Start-Process $WebUrl })
+[void]$menu.Items.Add('PC settings', $null, { Start-Process $BaseUrl })
 [void]$menu.Items.Add('Open clips folder', $null, { Open-Clips })
 [void]$menu.Items.Add('Open Drive queue folder', $null, { $q = Get-QueueDirs; if ($q) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $q.Root) } else { [void][System.Windows.Forms.MessageBox]::Show("Google Drive for desktop wasn't found. Install it, or set the folder in Settings.", $App) } })
 [void]$menu.Items.Add('Update yt-dlp now', $null, { Update-Tools $true })
