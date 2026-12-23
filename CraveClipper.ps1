@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.5.0'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.6.0'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -165,6 +165,7 @@ function Get-JobView($j, [bool]$full = $false) {
         outputs = @($j.outputs); created = $j.created
         thumb = $j.thumb; thumbOnly = [bool]$j.thumbOnly; thumbText = ''
         file = [string]$j.file; localFile = [string]$j.localFile
+        scenes = @($j.scenes | Where-Object { $_ })
     }
     if ($null -ne $j.thumb) { $v['thumbText'] = Format-Time $j.thumb }
     if ($full) { $v['driveFile'] = $j.driveFile; $v['remoteId'] = $j.remoteId }
@@ -178,6 +179,7 @@ function Load-Jobs {
             $j = @{}
             foreach ($p in $o.PSObject.Properties) { $j[$p.Name] = $p.Value }
             $j['formats'] = @($j['formats']); $j['outputs'] = @($j['outputs'])
+            $j['scenes'] = @($j['scenes'] | Where-Object { $_ })
             if ($j.status -eq 'running') { $j.status = 'queued'; $j.stage = 'Waiting'; $j.progress = 0 }
             [void]$script:Jobs.Add($j)
         }
@@ -199,16 +201,23 @@ function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '', [str
         $thumb = To-Seconds $d.thumb
         if ($null -eq $thumb) { return @{ error = 'The thumbnail time must look like 17:45 or 1:02:05.' } }
     }
+    $scenes = @(); $len = $null
     if ($thumbOnly) {
         if ($null -eq $thumb) { return @{ error = 'Pick a time for the thumbnail.' } }
         $start = $thumb; $end = $thumb + 2
+    } elseif (@($d.scenes | Where-Object { $_ }).Count) {
+        try { $scenes = @(Read-Scenes $d.scenes ([string]$d.mode)) } catch { return @{ error = [string]$_.Exception.Message } }
+        $start = ($scenes | Measure-Object -Property start -Minimum).Minimum
+        $end   = ($scenes | Measure-Object -Property end -Maximum).Maximum
+        $len   = 0.0; foreach ($s in $scenes) { $len += $s.end - $s.start }
     } else {
         $start = To-Seconds $d.start
         $end   = To-Seconds $d.end
     }
     if ($null -eq $start -or $null -eq $end) { return @{ error = 'Times must look like 17:20 or 1:02:05.' } }
     if ($end -le $start) { return @{ error = 'The end time has to be after the start time.' } }
-    if (($end - $start) -gt 1800) { return @{ error = 'Clips can be up to 30 minutes long.' } }
+    if ($null -eq $len) { $len = $end - $start }
+    if ($len -gt 1800) { return @{ error = 'Clips can be up to 30 minutes long.' } }
 
     $fmts = @()
     $raw = $d.formats
@@ -232,7 +241,7 @@ function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '', [str
     $j = @{
         id = $id; url = $url; videoId = $vid; name = $name; start = $start; end = $end
         formats = $fmts; mode = $mode; quality = $quality; source = $source; driveFile = $driveFile
-        thumb = $thumb; thumbOnly = $thumbOnly; remoteId = $remoteId; file = $file; localFile = ''
+        thumb = $thumb; thumbOnly = $thumbOnly; remoteId = $remoteId; file = $file; localFile = ''; scenes = $scenes
         status = 'queued'; stage = 'Waiting'; progress = 0; error = ''; outputs = @()
         created = (Get-Date).ToString('s')
     }
@@ -261,8 +270,154 @@ function Get-FrameArgs([string]$f, [string]$mode) {
     return ('-filter_complex "[0:v]split[a][b];[a]scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1},boxblur=25:2,eq=brightness=-0.08[bg];[b]scale={0}:{1}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]" -map "[v]"' -f $W, $H)
 }
 
+# ---------------------------------------------------------------- scenes (timeline editor)
+# A job can carry "scenes": [{start, end, mode, x}, ...] in playing order. Each scene is cut out and they
+# are joined into one clip. mode is 'fit' or 'crop' for 4:5 and 9:16; x (0 to 1) is where the middle of
+# the crop sits across the frame, 0.5 = centre. Without scenes a job is one piece, start to end.
+$MaxScenes = 12     # keeps the ffmpeg command under the 8191 characters cmd.exe allows
+function Read-Scenes($raw, [string]$mode) {
+    $list = @()
+    foreach ($s in @($raw)) {
+        if ($null -eq $s) { continue }
+        $a = To-Seconds $s.start; $b = To-Seconds $s.end
+        if ($null -eq $a -or $null -eq $b) { throw 'A scene has a time that could not be read.' }
+        if ($b -le $a) { throw 'Every scene has to end after it starts.' }
+        $m = [string]$s.mode; if ($m -ne 'fit' -and $m -ne 'crop') { $m = $mode }
+        $x = 0.5
+        if ($null -ne $s.x) { $x = [math]::Max(0.0, [math]::Min(1.0, [double]$s.x)) }
+        $list += [pscustomobject]@{ start = $a; end = $b; mode = $m; x = $x }
+    }
+    if ($list.Count -gt $MaxScenes) { throw "A clip can have up to $MaxScenes scenes." }
+    return $list
+}
+function Fmt-Num([double]$n) { return $n.ToString('0.###', [Globalization.CultureInfo]::InvariantCulture) }
+function Get-SceneChain([string]$f, [string]$mode, [double]$x, [string]$tag, [string]$maxH) {
+    # ffmpeg filters that frame one scene for a format, without the input and output labels
+    if ($f -eq '16x9') {
+        if ($maxH) { return "scale=-2:'min(ih,$maxH)',setsar=1" }
+        return 'setsar=1'
+    }
+    $W = $FormatInfo[$f].W; $H = $FormatInfo[$f].H
+    if ($mode -eq 'crop') {
+        return ("crop='min(iw,trunc(ih*{0}/{1}/2)*2)':'min(ih,trunc(iw*{1}/{0}/2)*2)':'max(0,min(iw-ow,iw*{2}-ow/2))':(ih-oh)/2,scale={0}:{1},setsar=1" -f $W, $H, (Fmt-Num $x))
+    }
+    return ('split[{2}a][{2}b];[{2}a]scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1},boxblur=25:2,eq=brightness=-0.08[{2}c];[{2}b]scale={0}:{1}:force_original_aspect_ratio=decrease[{2}d];[{2}c][{2}d]overlay=(W-w)/2:(H-h)/2,setsar=1' -f $W, $H, $tag)
+}
+function Get-DownloadLine([string]$url, [string]$fmtArgs, [double]$from, [double]$to, [string]$outTemplate) {
+    $cookie = ''
+    if ($script:S['Cookies']) { $cookie = '--cookies-from-browser ' + [string]$script:S['Cookies'] + ' ' }
+    return ('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
+        (Q (Join-Path $BinDir 'yt-dlp.exe')), (Q $BinDir), $cookie, $fmtArgs, (Q ('*{0}-{1}' -f (Fmt-Num $from), (Fmt-Num $to))), (Q $outTemplate), (Q $url))
+}
+function Test-HasAudio([string]$path) {
+    try { $o = & (Join-Path $BinDir 'ffprobe.exe') -v error -select_streams a -show_entries stream=index -of csv=p=0 $path 2>$null; return [bool]("$o".Trim()) } catch { return $true }
+}
+function Start-SceneClip($j, [string]$local) {
+    if ($local -and -not (Test-Path -LiteralPath $local)) { throw "The video on the PC is gone: $local" }
+    $outDir = [string]$script:S['OutDir']
+    if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
+    $ff = Q (Join-Path $BinDir 'ffmpeg.exe')
+    $qk = [string]$j.quality; if (-not $QualityInfo.Contains($qk)) { $qk = '1080' }
+    $qi = $QualityInfo[$qk]
+    $ytFmt = '-f "bv*+ba/b" -S "{0}"' -f $qi.Sort
+    $scenes = @($j.scenes)
+    $total = 0.0; foreach ($s in $scenes) { $total += [double]$s.end - [double]$s.start }
+    $script:Reserved.Clear()
+    $outs = @(); $temps = @()
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add('@echo off')
+    [void]$lines.Add('chcp 65001 >nul')
+    [void]$lines.Add(('set "PATH={0};%PATH%"' -f $BinDir))
+
+    # Where each scene comes from. From YouTube, scenes less than 45 s apart share one download.
+    $groups = New-Object System.Collections.ArrayList
+    $hasAudio = $true; $maxH = ''
+    if ($local) {
+        [void]$groups.Add(@{ from = 0.0; to = [double]::MaxValue; path = $local })
+        $hasAudio = Test-HasAudio $local
+        if ($qk -match '^\d+$') { $maxH = $qk }
+    } else {
+        foreach ($s in @($scenes | Sort-Object { [double]$_.start })) {
+            $from = [math]::Max(0.0, [double]$s.start - 2); $to = [double]$s.end + 2
+            if ($groups.Count -and $from - $groups[$groups.Count - 1].to -lt 41) {
+                $g = $groups[$groups.Count - 1]; $g.to = [math]::Max($g.to, $to)
+            } else {
+                $n = $groups.Count
+                [void]$groups.Add(@{ from = $from; to = $to; path = (Join-Path $WorkDir ('{0}.g{1}.mp4' -f $j.id, $n)) })
+            }
+        }
+        for ($n = 0; $n -lt $groups.Count; $n++) {
+            $g = $groups[$n]; $temps += $g.path
+            $what = 'Downloading the clip'; if ($groups.Count -gt 1) { $what = 'Downloading part {0} of {1}' -f ($n + 1), $groups.Count }
+            [void]$lines.Add("echo STAGE $what")
+            [void]$lines.Add((Get-DownloadLine $j.url $ytFmt $g.from $g.to (Join-Path $WorkDir ('{0}.g{1}.%(ext)s' -f $j.id, $n))))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+            [void]$lines.Add(('if not exist {0} goto fail' -f (Q $g.path)))
+            # joining needs sound in every piece: give a silent video a silent track
+            $mute = Join-Path $WorkDir ('{0}.g{1}.mute.mp4' -f $j.id, $n)
+            [void]$lines.Add(('{0} -v error -select_streams a -show_entries stream=index -of csv=p=0 {1} | findstr "[0-9]" >nul' -f (Q (Join-Path $BinDir 'ffprobe.exe')), (Q $g.path)))
+            [void]$lines.Add("if not errorlevel 1 goto sound$n")
+            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -i {1} -f lavfi -i anullsrc=r=48000:cl=stereo -c:v copy -c:a aac -shortest {2}' -f $ff, (Q $g.path), (Q $mute)))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+            [void]$lines.Add(('move /y {0} {1} >nul' -f (Q $mute), (Q $g.path)))
+            [void]$lines.Add(":sound$n")
+        }
+    }
+
+    if ($null -ne $j.thumb) {
+        $t = [double]$j.thumb; $tm = [string]$j.mode; $tx = 0.5
+        foreach ($s in $scenes) { if ($t -ge [double]$s.start -and $t -lt [double]$s.end) { $tm = [string]$s.mode; $tx = [double]$s.x; break } }
+        $src = ''; $ss = 0.0
+        foreach ($g in $groups) { if ($t -ge $g.from -and $t -lt $g.to - 0.1) { $src = $g.path; $ss = $t - $g.from; break } }
+        if (-not $src) {
+            # the thumbnail moment is outside the scenes: fetch just those two seconds
+            $src = Join-Path $WorkDir ($j.id + '.thumb.mp4'); $temps += $src
+            [void]$lines.Add('echo STAGE Grabbing the thumbnail frame')
+            [void]$lines.Add((Get-DownloadLine $j.url $ytFmt $t ($t + 2) (Join-Path $WorkDir ($j.id + '.thumb.%(ext)s'))))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+            [void]$lines.Add(('if not exist {0} goto fail' -f (Q $src)))
+        }
+        [void]$lines.Add('echo STAGE Saving the thumbnail')
+        foreach ($f in $j.formats) {
+            $out = Get-FreePath $outDir ($j.name + ' thumb' + $FormatInfo[$f].Suffix) '.jpg'
+            $outs += $out
+            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -ss {1} -i {2} -filter_complex "[0:v]{3}[v]" -map "[v]" -frames:v 1 -q:v 2 {4}' -f $ff, (Fmt-Num $ss), (Q $src), (Get-SceneChain $f $tm $tx 't' ''), (Q $out)))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+        }
+    }
+
+    foreach ($f in $j.formats) {
+        $out = Get-FreePath $outDir ($j.name + $FormatInfo[$f].Suffix) '.mp4'
+        $outs += $out
+        $in = ''; $fc = ''; $join = ''
+        for ($i = 0; $i -lt $scenes.Count; $i++) {
+            $s = $scenes[$i]; $a = [double]$s.start; $len = [double]$s.end - $a; $g = $null
+            foreach ($c in $groups) { if ($a -ge $c.from -and $a -lt $c.to) { $g = $c; break } }
+            $in += '-ss {0} -t {1} -i {2} ' -f (Fmt-Num ($a - $g.from)), (Fmt-Num $len), (Q $g.path)
+            $fc += '[{0}:v:0]{1}[v{0}];' -f $i, (Get-SceneChain $f ([string]$s.mode) ([double]$s.x) "s$i" $maxH)
+            $join += "[v$i]"
+            if ($hasAudio) {
+                # a 10 ms fade each side, so joins don't click
+                $fc += '[{0}:a:0]aresample=48000,afade=t=in:d=0.01,afade=t=out:st={1}:d=0.01[a{0}];' -f $i, (Fmt-Num ([math]::Max(0.0, $len - 0.01)))
+                $join += "[a$i]"
+            }
+        }
+        $an = 0; $am = ''; $al = ''; if ($hasAudio) { $an = 1; $al = '[a]'; $am = '-map "[a]" ' }
+        $line = '{0} -y -hide_banner -loglevel error -stats {1}-filter_complex "{2}{3}concat=n={4}:v=1:a={5}[v]{6}" -map "[v]" {7}{8} -pix_fmt yuv420p -c:a aac -b:a {9} -movflags +faststart {10}' -f `
+            $ff, $in, $fc, $join, $scenes.Count, $an, $al, $am, $qi.Enc, $qi.Audio, (Q $out)
+        if ($line.Length -gt 8100) { throw 'Too many scenes for one clip. Remove a few, or make two clips.' }
+        [void]$lines.Add(('echo STAGE Saving {0}' -f $FormatInfo[$f].Label))
+        [void]$lines.Add($line)
+        [void]$lines.Add('if errorlevel 1 goto fail')
+    }
+    $clean = ''
+    if ($temps.Count) { $clean = 'del /q {0} >nul 2>nul' -f (@($temps | ForEach-Object { Q $_ }) -join ' ') }
+    Launch-Clip $j $lines $outs $total $clean
+}
+
 function Start-Clip($j) {
     $src = [string]$j.file; if (-not $src) { $src = [string]$j.localFile }
+    if (@($j.scenes | Where-Object { $_ }).Count) { Start-SceneClip $j $src; return }
     if ($src) { Start-LocalClip $j $src; return }
     $outDir = [string]$script:S['OutDir']
     if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
@@ -683,6 +838,7 @@ function Finish-DriveJob($j, [bool]$ok) {
 # Every call is one Redis command. Keys are shared with docs/app.js:
 #   cc:job:<id> job JSON (8 days)  cc:jobs list of ids  cc:queue ids waiting for this PC  cc:worker heartbeat
 #   cc:actions  requests from the web app ("send" a file for download, "drive" = copy to Google Drive)
+#               ("board" and "part" = pictures for the timeline editor, see Start-Prep)
 #   cc:send:<req> progress of a request   cc:file:<req>:<n> base64 chunks of a file being sent (30 min)
 $LuaNext  = "redis.call('SET','cc:worker',ARGV[1],'EX',3600) local a=redis.call('LPOP','cc:actions') or '' local id=redis.call('LPOP','cc:queue') local j='' if id then j=redis.call('GET','cc:job:'..id) or '' end return {j,a}"
 $LuaPatch = "local k='cc:job:'..ARGV[1] local s=redis.call('GET',k) if not s then return 'gone' end local j=cjson.decode(s) if j.status=='cancelled' then return 'cancel' end local p=cjson.decode(ARGV[2]) for a,b in pairs(p) do j[a]=b end local t=redis.call('TIME') j.updated=tonumber(t[1])*1000 redis.call('SET',k,cjson.encode(j),'EX',691200) return 'ok'"
@@ -739,6 +895,7 @@ function Poll-Remote {
         $script:PollTask = $null
         $gap = 15
         if (((Get-Date) - $script:LastRemoteJob).TotalMinutes -lt 10) { $gap = 5 }
+        if (((Get-Date) - $script:LastPrep).TotalMinutes -lt 3) { $gap = 2 }   # someone is using the timeline
         $script:NextPoll = (Get-Date).AddSeconds($gap)
         return
     }
@@ -795,12 +952,13 @@ function Find-JobFiles([string]$remoteId) {
     return @()
 }
 function Set-SendState([string]$req, $obj) {
-    $json = ConvertTo-Json -InputObject $obj -Compress
+    $json = ConvertTo-Json -InputObject $obj -Depth 6 -Compress
     try { return Send-Remote @('SET', ('cc:send:' + $req), $json, 'EX', '1800') } catch { Write-Log "send state: $_" }
 }
 function Start-Action($a) {
     $req = [string]$a.req; $id = [string]$a.id
     if (-not $req -or -not $id) { return }
+    if ([string]$a.action -eq 'board' -or [string]$a.action -eq 'part') { Start-Prep $a; return }
     $files = Find-JobFiles $id
     if (-not $files.Count) {
         # the PC may have restarted: fall back to the clip folder, by file name
@@ -825,10 +983,20 @@ function Start-Action($a) {
         if (-not $f) { [void](Set-SendState $req ([ordered]@{ status = 'error'; error = "That file isn't on the PC any more." })); return }
         $len = (Get-Item -LiteralPath $f).Length
         if ($len -gt 100MB) { [void](Set-SendState $req ([ordered]@{ status = 'error'; error = 'Too big to send (over 100 MB). Use Save to Drive.' })); return }
-        $n = [int][Math]::Ceiling($len / [double]$ChunkBytes); if ($n -lt 1) { $n = 1 }
-        [void]$script:Sends.Add(@{ req = $req; path = $f; name = [IO.Path]::GetFileName($f); size = [long]$len; chunks = $n; next = 0; task = $null; stream = $null })
-        [void](Set-SendState $req ([ordered]@{ status = 'sending'; done = 0; chunks = $n; size = [long]$len; name = [IO.Path]::GetFileName($f) }))
+        Add-Send $req $f $null
     }
+}
+function Add-Send([string]$req, [string]$path, $meta) {
+    # $meta: a timeline part (its times, frame rate and shot changes); that file is deleted once sent
+    $len = [long](Get-Item -LiteralPath $path).Length; $name = [IO.Path]::GetFileName($path)
+    if ($len -gt 100MB) { if ($meta) { Remove-Item -LiteralPath $path -Force }; throw 'That part is too big to send. Try a shorter one.' }
+    $n = [int][Math]::Ceiling($len / [double]$ChunkBytes); if ($n -lt 1) { $n = 1 }
+    [void]$script:Sends.Add(@{ req = $req; path = $path; name = $name; size = $len; chunks = $n; next = 0; task = $null; stream = $null; meta = $meta })
+    [void](Set-SendState $req ([ordered]@{ status = 'sending'; done = 0; chunks = $n; size = $len; name = $name }))
+}
+function Close-Send($s) {
+    if ($s.stream) { try { $s.stream.Dispose() } catch {} }
+    if ($s.meta) { Remove-Item -LiteralPath $s.path -Force -ErrorAction SilentlyContinue }
 }
 function Pump-Sends {
     # one chunk at a time, from the timer, so the tray stays responsive
@@ -842,8 +1010,10 @@ function Pump-Sends {
             if (-not $ok) { throw 'The upload to the database failed.' }
             $s.next++
             if ($s.next -ge $s.chunks) {
-                [void](Set-SendState $s.req ([ordered]@{ status = 'ready'; done = $s.chunks; chunks = $s.chunks; size = $s.size; name = $s.name }))
-                if ($s.stream) { $s.stream.Dispose() }
+                $st = [ordered]@{ status = 'ready'; done = $s.chunks; chunks = $s.chunks; size = $s.size; name = $s.name }
+                if ($s.meta) { foreach ($k in $s.meta.Keys) { $st[$k] = $s.meta[$k] } }
+                [void](Set-SendState $s.req $st)
+                Close-Send $s
                 $script:Sends.RemoveAt(0); return
             }
             if ($s.next % 3 -eq 0) { [void](Set-SendState $s.req ([ordered]@{ status = 'sending'; done = $s.next; chunks = $s.chunks; size = $s.size; name = $s.name })) }
@@ -854,11 +1024,171 @@ function Pump-Sends {
         $s.task = Send-Remote @('SET', ('cc:file:{0}:{1}' -f $s.req, $s.next), [Convert]::ToBase64String($buf, 0, $read), 'EX', '1800')
     } catch {
         Write-Log "send: $_"
-        if ($s.stream) { try { $s.stream.Dispose() } catch {} }
+        Close-Send $s
         [void](Set-SendState $s.req ([ordered]@{ status = 'error'; error = [string]$_ }))
         $script:Sends.RemoveAt(0)
     }
 }
+
+# ---------------------------------------------------------------- timeline previews (asked by the web app)
+# The editor needs pictures it can't get from the YouTube player, so it asks this PC for them:
+#   {req, action:'board', url|file}             a strip of small frames for the whole video, plus its length
+#   {req, action:'part', url|file, start, end}  a small 360p copy of one part, to scrub frame by frame
+# Answers go to cc:send:<req>. A board is just JSON. A part is sent in pieces like a download, together
+# with its frame rate and the times where the picture cuts to a new shot.
+$script:Preps = New-Object System.Collections.ArrayList
+$script:LastPrep = [datetime]::MinValue
+$MaxPart = 600
+function Start-Prep($a) {
+    $script:LastPrep = Get-Date
+    $p = @{ req = [string]$a.req; kind = [string]$a.action; id = 'tl-' + [guid]::NewGuid().ToString('N').Substring(0, 10); url = ''; start = 0.0; end = 0.0; dur = 0.0; proc = $null; at = (Get-Date); lastState = [datetime]::MinValue; name = '' }
+    try {
+        if (-not $script:Ready) { throw 'Your PC is still getting its clipping tools. Try again in a few minutes.' }
+        $file = ([string]$a.file).Trim(); $p.url = ([string]$a.url).Trim()
+        if ($file) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "That video isn't on the PC: $file" }
+        } elseif ($p.url -notmatch '^https?://[^\s"]+$') { throw 'Paste a full video link first.' }
+        $ff = Q (Join-Path $BinDir 'ffmpeg.exe')
+        $lines = New-Object System.Collections.ArrayList
+        [void]$lines.Add('@echo off')
+        [void]$lines.Add('chcp 65001 >nul')
+        [void]$lines.Add(('set "PATH={0};%PATH%"' -f $BinDir))
+        $stage = 'Reading the video'
+        if ($p.kind -eq 'board' -and $file) {
+            $d = Get-MediaDuration $file
+            if (-not $d) { throw "Couldn't read that video file." }
+            $p.dur = $d; $p.name = [IO.Path]::GetFileNameWithoutExtension($file)
+            for ($i = 0; $i -lt 40; $i++) {
+                [void]$lines.Add(('{0} -y -hide_banner -loglevel error -ss {1} -i {2} -frames:v 1 -vf "scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:-1:-1,setsar=1" -q:v 5 {3}' -f $ff, (Fmt-Num ($d * $i / 40)), (Q $file), (Q (Join-Path $WorkDir ('{0}.f{1:00}.jpg' -f $p.id, $i)))))
+            }
+            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -i {1} -frames:v 1 -vf tile=8x5 -q:v 6 {2}' -f $ff, (Q (Join-Path $WorkDir ($p.id + '.f%02d.jpg'))), (Q (Join-Path $WorkDir ($p.id + '.board.jpg')))))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+        } elseif ($p.kind -eq 'board') {
+            # YouTube already has small frames of every video (the ones it shows over its own seek bar)
+            $cookie = ''; if ($script:S['Cookies']) { $cookie = '--cookies-from-browser ' + [string]$script:S['Cookies'] + ' ' }
+            [void]$lines.Add(('{0} --ignore-config --no-playlist --no-warnings --skip-download --encoding utf-8 {1}-f "sb0/bv*/b" --print {2} {3} > {4}' -f (Q (Join-Path $BinDir 'yt-dlp.exe')), $cookie, `
+                (Q '%(.{duration,title,fps,rows,columns,width,height,fragments})j'), (Q $p.url), (Q (Join-Path $WorkDir ($p.id + '.json')))))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+        } else {
+            $s = To-Seconds $a.start; $e = To-Seconds $a.end
+            if ($null -eq $s -or $null -eq $e -or $e -le $s) { throw 'Pick a part of the video first.' }
+            if ($e - $s -gt $MaxPart + 1) { throw 'A part can be up to 10 minutes long.' }
+            $p.start = $s; $p.end = $e; $p.dur = $e - $s
+            if (-not $file -and $script:S['UseLocal']) {
+                foreach ($c in (Find-LocalById (Get-VideoId $p.url))) { $cd = Get-MediaDuration $c.FullName; if ($cd -and $cd + 0.5 -ge $e) { $file = $c.FullName; break } }
+            }
+            $src = $file; $ss = $s
+            if (-not $file) {
+                $from = [math]::Max(0.0, $s - 2)
+                $src = Join-Path $WorkDir ($p.id + '.raw.mp4'); $ss = $s - $from
+                [void]$lines.Add('echo STAGE Getting this part')
+                [void]$lines.Add((Get-DownloadLine $p.url '-f "b[height<=360]/bv*[height<=480]+ba/b"' $from ($e + 1) (Join-Path $WorkDir ($p.id + '.raw.%(ext)s'))))
+                [void]$lines.Add('if errorlevel 1 goto fail')
+                [void]$lines.Add(('if not exist {0} goto fail' -f (Q $src)))
+            }
+            $out = Q (Join-Path $WorkDir ($p.id + '.part.mp4'))
+            [void]$lines.Add('echo STAGE Making the preview')
+            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -stats -ss {1} -i {2} -t {3} -map 0:v:0 -map 0:a:0? -sn -dn -vf "scale=-2:''min(ih,360)'',setsar=1" -c:v libx264 -preset veryfast -crf 27 -g 12 -pix_fmt yuv420p -c:a aac -b:a 64k -ac 1 -movflags +faststart {4}' -f $ff, (Fmt-Num $ss), (Q $src), (Fmt-Num $p.dur), $out))
+            [void]$lines.Add('if errorlevel 1 goto fail')
+            [void]$lines.Add('echo STAGE Finding the shots')
+            [void]$lines.Add(('{0} -hide_banner -loglevel error -i {1} -an -vf "select=''gt(scene,0.3)'',metadata=print:file=-" -f null - > {2}' -f $ff, $out, (Q (Join-Path $WorkDir ($p.id + '.cuts.txt')))))
+            $stage = 'Getting this part'
+        }
+        [void]$lines.Add('echo CRAVE_OK')
+        [void]$lines.Add('exit /b 0')
+        [void]$lines.Add(':fail')
+        [void]$lines.Add('echo CRAVE_FAIL')
+        [void]$lines.Add('exit /b 1')
+        $cmdPath = Join-Path $WorkDir ($p.id + '.cmd'); $p['log'] = Join-Path $WorkDir ($p.id + '.log')
+        [IO.File]::WriteAllText($cmdPath, (($lines -join "`r`n") + "`r`n"), (New-Object Text.UTF8Encoding $false))
+        $p.proc = Start-Process -FilePath $env:ComSpec -ArgumentList ('/d /s /c ""{0}" > "{1}" 2>&1"' -f $cmdPath, $p.log) -WindowStyle Hidden -PassThru
+        [void]$script:Preps.Add($p)
+        [void](Set-SendState $p.req ([ordered]@{ status = 'sending'; stage = $stage }))
+    } catch {
+        Write-Log "timeline: $_"
+        [void](Set-SendState $p.req ([ordered]@{ status = 'error'; error = [string]$_.Exception.Message }))
+        Clear-Prep $p
+    }
+}
+function Clear-Prep($p, [string]$keep = '') {
+    foreach ($f in @(Get-ChildItem -LiteralPath $WorkDir -File -Filter ($p.id + '.*') -ErrorAction SilentlyContinue)) {
+        if ($f.FullName -ne $keep) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+    }
+}
+function Get-Board($p) {
+    $sheet = Join-Path $WorkDir ($p.id + '.board.jpg')
+    if (Test-Path -LiteralPath $sheet) {
+        return [ordered]@{ duration = $p.dur; title = $p.name; cols = 8; rows = 5; step = $p.dur / 40; w = 160; h = 90; sheets = @('data:image/jpeg;base64,' + [Convert]::ToBase64String([IO.File]::ReadAllBytes($sheet))) }
+    }
+    $d = @([IO.File]::ReadAllLines((Join-Path $WorkDir ($p.id + '.json')), [Text.Encoding]::UTF8) | Where-Object { $_.Trim() })[0] | ConvertFrom-Json
+    if (-not $d.duration) { throw "This video has no fixed length (a live stream?), so it can't be put on a timeline." }
+    $b = [ordered]@{ duration = [double]$d.duration; title = [string]$d.title; cols = 0; rows = 0; step = 0; w = 0; h = 0; sheets = @() }
+    if ($d.columns -and $d.rows -and $d.fps) {
+        $b.cols = [int]$d.columns; $b.rows = [int]$d.rows; $b.step = 1 / [double]$d.fps; $b.w = [int]$d.width; $b.h = [int]$d.height
+        $b.sheets = @($d.fragments | ForEach-Object { [string]$_.url })
+    }
+    return $b
+}
+function Get-Fps([string]$path) {
+    try {
+        $r = ([string](& (Join-Path $BinDir 'ffprobe.exe') -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 $path 2>$null)).Trim().Trim(',').Split('/')
+        $n = [double]$r[0]; if ($r.Count -gt 1 -and [double]$r[1] -gt 0) { $n = $n / [double]$r[1] }
+        if ($n -gt 5 -and $n -lt 130) { return [math]::Round($n, 4) }
+    } catch {}
+    return 30.0
+}
+function Update-Preps {
+    foreach ($p in @($script:Preps)) {
+        try {
+            $old = ((Get-Date) - $p.at).TotalMinutes -gt 12
+            if (-not $p.proc.HasExited -and -not $old) {
+                if (((Get-Date) - $p.lastState).TotalSeconds -ge 3) {
+                    $p.lastState = Get-Date
+                    $st = [ordered]@{ status = 'sending'; stage = 'Reading the video' }
+                    if ($p.kind -eq 'part') {
+                        $txt = Read-Tail $p.log; $st.stage = 'Getting this part'
+                        $m = [regex]::Matches($txt, '(?m)^STAGE (.+?)\s*$'); if ($m.Count) { $st.stage = $m[$m.Count - 1].Groups[1].Value }
+                        $at = $txt.LastIndexOf('STAGE '); if ($at -ge 0) { $txt = $txt.Substring($at) }
+                        $m = [regex]::Matches($txt, 'time=(\d+):(\d+):(\d+)')
+                        if ($m.Count) { $g = $m[$m.Count - 1].Groups; $st['pct'] = [int][math]::Min(99, 100 * ([int]$g[1].Value * 3600 + [int]$g[2].Value * 60 + [int]$g[3].Value) / [math]::Max(1, $p.dur)) }
+                    }
+                    [void](Set-SendState $p.req $st)
+                }
+                continue
+            }
+            [void]$script:Preps.Remove($p)
+            $script:LastPrep = Get-Date
+            if ($old) { Stop-Clip $p; throw 'That took too long. Try a shorter part.' }
+            $log = Read-Tail $p.log
+            if ($log -notmatch 'CRAVE_OK') {
+                $em = [regex]::Matches($log, '(?m)^.*ERROR.*$')
+                $err = "Couldn't read that video."; if ($em.Count) { $err = $em[$em.Count - 1].Value.Trim() }
+                if ($err -match 'Sign in to confirm|not a bot') { $err += '  (Fix: on the PC page, Settings > Use browser sign-in > Edge, then try again.)' }
+                throw $err
+            }
+            if ($p.kind -eq 'board') {
+                [void](Set-SendState $p.req ([ordered]@{ status = 'done'; board = (Get-Board $p) }))
+                Clear-Prep $p
+                continue
+            }
+            $out = Join-Path $WorkDir ($p.id + '.part.mp4')
+            $cuts = @(); $ct = Join-Path $WorkDir ($p.id + '.cuts.txt')
+            if (Test-Path -LiteralPath $ct) {
+                foreach ($m in [regex]::Matches([IO.File]::ReadAllText($ct), 'pts_time:([\d.]+)')) { $cuts += [math]::Round($p.start + [double]::Parse($m.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture), 3) }
+            }
+            $meta = [ordered]@{ start = $p.start; end = $p.end; fps = (Get-Fps $out); cuts = @($cuts) }
+            Clear-Prep $p $out
+            Add-Send $p.req $out $meta
+        } catch {
+            Write-Log "timeline: $_"
+            [void]$script:Preps.Remove($p)
+            [void](Set-SendState $p.req ([ordered]@{ status = 'error'; error = [string]$_.Exception.Message }))
+            Clear-Prep $p
+        }
+    }
+}
+# previews left behind if the app was closed in the middle of one
+try { Get-ChildItem -LiteralPath $WorkDir -File -Filter 'tl-*' | Remove-Item -Force -ErrorAction SilentlyContinue } catch {}
 
 # ---------------------------------------------------------------- tools: yt-dlp, FFmpeg, Deno
 $SetupScript = @'
@@ -1084,7 +1414,8 @@ dialog::backdrop{background:#000a}
       <label>Preview</label>
       <div class="preview" id="preview"><div id="pvMsg">Paste a YouTube link to preview the moment.<br>Videos from your PC have no preview here: type the times.</div><div id="player" hidden></div></div>
       <div class="len" id="len"></div>
-      <div class="field"><button class="btn small" id="replay">Replay the clip</button></div>
+      <div class="field" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn small" id="replay">Replay the clip</button><button class="btn small" id="timeline">Open the timeline</button></div>
+      <div class="hint">The timeline opens in the web app: see the video as frames, pick exact scenes, cut parts out and join scenes.</div>
     </div>
   </div>
 
@@ -1195,12 +1526,12 @@ function renderJobs(){
     const st=j.status, label={queued:'Waiting',running:'Clipping',done:'Done',error:'Failed'}[st]||st;
     const outs=(j.outputs||[]).map((o,i)=>{const r=(o.match(/ (4x5|9x16)(?: \(\d+\))?\.(mp4|jpg)$/)||[,'16x9'])[1].replace('x',':');return '<button class="btn small" data-open="'+esc(j.id)+'" data-i="'+i+'">Show '+(o.endsWith('.jpg')?'thumbnail '+r:r+' video')+'</button>'}).join('');
     return '<div class="job"><div class="jtop"><span class="jname">'+esc(j.name)+'</span><span class="pill '+st+'">'+label+'</span></div>'+
-      '<div class="jmeta">'+(j.thumbOnly?'Thumbnail only':esc(j.startText)+' to '+esc(j.endText))+(j.thumbText&&!j.thumbOnly?' &middot; thumbnail at '+esc(j.thumbText):'')+(j.thumbOnly?' at '+esc(j.thumbText):'')+' &middot; '+(j.formats||[]).map(f=>f.replace('x',':')).join(', ')+(j.source==='drive'?' &middot; from Drive':j.source==='web'?' &middot; from the web app':'')+(st==='running'?' &middot; '+esc(j.stage):'')+'</div>'+
+      '<div class="jmeta">'+(j.thumbOnly?'Thumbnail only':esc(j.startText)+' to '+esc(j.endText))+(j.thumbText&&!j.thumbOnly?' &middot; thumbnail at '+esc(j.thumbText):'')+(j.thumbOnly?' at '+esc(j.thumbText):'')+((j.scenes||[]).length?' &middot; '+j.scenes.length+' scene'+(j.scenes.length>1?'s':''):'')+' &middot; '+(j.formats||[]).map(f=>f.replace('x',':')).join(', ')+(j.source==='drive'?' &middot; from Drive':j.source==='web'?' &middot; from the web app':'')+(st==='running'?' &middot; '+esc(j.stage):'')+'</div>'+
       (st==='running'?'<div class="bar"><i style="width:'+(j.progress||2)+'%"></i></div>':'')+
       (st==='error'?'<div class="jerr">'+esc(j.error)+'</div>':'')+
       '<div class="outs">'+(st==='done'?outs:'')+
       (st==='error'?'<button class="btn small" data-retry="'+esc(j.id)+'">Retry</button>':'')+
-      '<button class="btn small" data-load="'+esc(j.id)+'">Edit times</button>'+
+      ((j.scenes||[]).length?'':'<button class="btn small" data-load="'+esc(j.id)+'">Edit times</button>')+
       '<button class="btn small" data-remove="'+esc(j.id)+'">'+(st==='running'||st==='queued'?'Cancel':'Remove')+'</button></div></div>';
   }).join('');
 }
@@ -1255,6 +1586,13 @@ function prefill(){
   else if(location.search)history.replaceState(null,'','/');
 }
 
+$('#timeline').onclick=()=>{
+  const q=new URLSearchParams({timeline:'1'});
+  for(const k of ['url','start','end','thumb','name']){const v=$('#'+k).value.trim();if(v)q.set(k,v)}
+  if(!q.get('url')){$('#err').textContent='Add a link first.';return}
+  q.set('formats',[...fmts].join(','));q.set('mode',mode);q.set('quality',quality);
+  window.open('https://aduseii.github.io/crave-clipper/?'+q,'_blank','noopener');
+};
 $('#openFolder').onclick=()=>api('/api/open',{}).catch(x=>alert(x.message));
 $('#openSettings').onclick=()=>{const s=state.settings;$('#sOut').value=s.OutDir||'';$('#sQueue').value=s.QueueDir||'';$('#sCookies').value=s.Cookies||'';$('#sStartup').checked=!!s.StartWithWindows;$('#sLocal').checked=s.UseLocal!==false;$('#sDirs').value=[].concat(s.LocalDirs||[]).join('\n');$('#settings').showModal()};
 $('#sCancel').onclick=()=>$('#settings').close();
@@ -1488,6 +1826,7 @@ function Stop-Everything {
 }
 function Exit-App {
     foreach ($j in $script:Jobs) { if ($j.status -eq 'running') { Stop-Clip $j; $j.status = 'queued'; $j.stage = 'Waiting' } }
+    foreach ($p in $script:Preps) { Stop-Clip $p }
     Save-Jobs
     Stop-Everything
     $script:AppContext.ExitThread()
@@ -1496,6 +1835,7 @@ function Exit-App {
 # ---------------------------------------------------------------- self-update from GitHub
 function Invoke-UpdateCheck([bool]$manual = $false) {
     try {
+        if (-not $manual -and ($script:Preps.Count -or $script:Sends.Count)) { return }
         foreach ($j in $script:Jobs) { if ($j.status -eq 'running') { if ($manual) { $script:tray.ShowBalloonTip(3000, $App, 'Finishing a clip first. Try again in a moment.', [System.Windows.Forms.ToolTipIcon]::Info) }; return } }
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $r = Invoke-WebRequest -Uri ('{0}?t={1}' -f $UpdateUrl, [DateTime]::UtcNow.Ticks) -UseBasicParsing -TimeoutSec 20
@@ -1544,7 +1884,7 @@ $timer.Add_Tick({
         Poll-Remote
         Pump-Sends
         $script:Tick++
-        if ($script:Tick % 4 -eq 0) { Update-Jobs; Check-Setup }
+        if ($script:Tick % 4 -eq 0) { Update-Jobs; Update-Preps; Check-Setup }
         if ($script:Tick % 20 -eq 0) { Poll-Queue }
         if ($script:Tick % 14400 -eq 0) { Update-Tools $false }
     } catch { Write-Log "tick: $_" }

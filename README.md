@@ -43,6 +43,25 @@ The PC app also has its own local page at **http://localhost:8765** that works w
 - **Now** buttons fill a time from wherever the preview is paused.
 - Clips save to `Videos\Sitcom Crave Clips` as H.264 MP4s that Instagram, X and TikTok accept.
 
+## The timeline
+Press **Open the timeline** (web app) to see the video as frames and pick exact scenes. It needs version
+1.6.0 or newer on the PC, and the PC has to be on.
+- The top strip is the whole video. Drag the white box to a part (up to 10 minutes) and press **Load this
+  part**. With Start and End filled in, it opens there by itself.
+- The timeline below it shows that part's frames and sound. Yellow lines mark where the picture cuts to a
+  new shot. Zoom with the slider or Ctrl + scroll.
+- **Add this shot** makes a scene from the shot under the playhead. Drag its edges, or use **Start here**
+  and **End here**. To cut out a middle, **Split** before and after it and remove that piece.
+- Scenes play in the order of the list (up to 12). They can come from different parts of the video.
+- 4:5 and 9:16 framing is per scene: **Fit**, or **Fill** with the crop moved left or right.
+- **Play the result** shows the joined clip with its framing before you press **Clip it**.
+- Keys: Space play, arrows one frame (Shift: one second), up/down previous/next shot, A add shot, I/O start
+  and end, S split, Delete remove, Ctrl+Z undo.
+- For other AIs: the page is `docs/timeline.js`. The PC supplies the pictures (`Start-Prep`, `Update-Preps`)
+  and cuts scene jobs in `Start-SceneClip`. Jobs from any source can carry scenes in place of `start` and
+  `end`: `"scenes":[{"start":"17:20","end":"17:41","mode":"crop","x":0.4},{"start":"18:02","end":"18:20"}]`
+  (`x` is the middle of the crop, 0 = left, 1 = right). A web app link with `timeline=1` opens the timeline.
+
 ## Videos already on your PC
 - Paste a YouTube link as usual. Before downloading, the PC looks for the same video in your
   **Downloads**, **Videos** and **Desktop** folders (and their subfolders). It matches by the video's
@@ -51,7 +70,7 @@ The PC app also has its own local page at **http://localhost:8765** that works w
 - If it finds one, FFmpeg cuts straight from that file: no download, and the clip ends exactly on time.
   The web app then says "Cut from your copy on the PC: ...". If not, it downloads as before.
 - You can also paste a file path instead of a link (`C:\Users\you\Downloads\video.mp4`). There's no
-  preview for these, so type the times.
+  YouTube preview for these: type the times or open the timeline.
 - Turn it off, or change the folders, on the PC page (http://localhost:8765) under **Settings**.
 - For other AIs: `Begin-Job` (id match, then a `yt-dlp --skip-download --print-to-file` title lookup in
   `Update-Lookup`), `Find-LocalById` / `Find-LocalByTitle`, `Test-LocalFits` (ffprobe length check) and
