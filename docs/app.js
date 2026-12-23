@@ -9,10 +9,11 @@
 //   cc:job:<id>  JSON job, expires after 8 days      cc:jobs   list of job ids, newest first
 //   cc:queue     ids waiting for the PC (RPUSH/LPOP)  cc:worker PC heartbeat JSON
 //   cc:actions   requests for the PC (RPUSH/LPOP): {req, id, action: 'send'|'drive', file, names}
+//               and for the timeline (timeline.js): {req, id, action: 'board'|'part', url|file, start, end}
 //   cc:send:<req> {status: sending|ready|done|error, done, chunks, size, name, error}
 //   cc:file:<req>:<n> base64 piece n of the file
 const DB_URL = 'https://careful-flounder-197339.upstash.io';
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const PC_NEEDS = '1.4.0';   // Download, Save to Drive and quality need this on the PC
 const older = (a, b) => { a = String(a || '0').split('.').map(Number); b = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
 const OLD_PC = 'Your PC is running an older Crave Clipper, so it can\'t do this yet. On the PC, right-click the Crave Clipper tray icon and choose Check for updates (or close and reopen it).';
@@ -77,7 +78,7 @@ function setChips() {
   document.querySelectorAll('#quality .chip').forEach(c => c.classList.toggle('on', c.dataset.q === quality));
 }
 document.querySelectorAll('#formats .chip').forEach(c => c.onclick = () => { fmts.has(c.dataset.f) ? fmts.delete(c.dataset.f) : fmts.add(c.dataset.f); if (!fmts.size) fmts.add(c.dataset.f); setChips(); });
-document.querySelectorAll('#mode .chip').forEach(c => c.onclick = () => { mode = c.dataset.m; setChips(); });
+document.querySelectorAll('#mode .chip').forEach(c => c.onclick = () => { mode = c.dataset.m; setChips(); TL.setMode(mode); });
 const QUALITIES = { best: 'Best', 2160: '4K', 1440: '1440p', 1080: '1080p', 720: '720p', 480: '480p' };
 document.querySelectorAll('#quality .chip').forEach(c => c.onclick = () => { quality = c.dataset.q; setChips(); });
 
@@ -129,23 +130,25 @@ function makeJob(d) {
   let thumb = null;
   if (d.thumb) { thumb = secs(d.thumb); if (thumb == null) throw new Error('The thumbnail time must look like 17:45 or 1:02:05.'); }
   let start, end;
-  if (d.thumbOnly) { if (thumb == null) throw new Error('Pick a time for the thumbnail.'); start = thumb; end = thumb + 2; }
+  const scenes = d.thumbOnly ? null : d.scenes;
+  if (scenes) { start = Math.min(...scenes.map(c => c.start)); end = Math.max(...scenes.map(c => c.end)); }
+  else if (d.thumbOnly) { if (thumb == null) throw new Error('Pick a time for the thumbnail.'); start = thumb; end = thumb + 2; }
   else { start = secs(d.start); end = secs(d.end); }
   if (start == null || end == null) throw new Error('Times must look like 17:20 or 1:02:05.');
   if (end <= start) throw new Error('The end time has to be after the start time.');
-  if (end - start > 1800) throw new Error('Clips can be up to 30 minutes long.');
+  if (!scenes && end - start > 1800) throw new Error('Clips can be up to 30 minutes long.');
   const formats = d.formats.length ? d.formats : ['16x9', '4x5'];
   const videoId = vid(url);
   const what = videoId || (file ? file.split('\\').pop().replace(/\.[^.]+$/, '').slice(0, 60) : '');
   const name = cleanName(d.name) || cleanName(`${d.thumbOnly ? 'Thumbnail' : 'Clip'} ${what} ${fmt(start).replace(/:/g, '.')}`);
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  return { id, url, file, videoId, name, start, end, thumb, thumbOnly: !!d.thumbOnly, formats, mode: d.mode === 'crop' ? 'crop' : 'fit', quality: QUALITIES[d.quality] ? String(d.quality) : '1080', status: 'queued', stage: 'Waiting for your PC', progress: 0, error: '', outputs: [], created: Date.now(), updated: Date.now() };
+  return { id, url, file, videoId, name, start, end, thumb, thumbOnly: !!d.thumbOnly, ...(scenes ? { scenes } : {}), formats, mode: d.mode === 'crop' ? 'crop' : 'fit', quality: QUALITIES[d.quality] ? String(d.quality) : '1080', status: 'queued', stage: 'Waiting for your PC', progress: 0, error: '', outputs: [], created: Date.now(), updated: Date.now() };
 }
 
 async function submit() {
   $('#err').textContent = '';
   let j;
-  try { j = makeJob({ url: $('#url').value, start: $('#start').value, end: $('#end').value, thumb: $('#thumb').value.trim(), thumbOnly: $('#thumbOnly').checked, name: $('#name').value, formats: [...fmts], mode, quality }); }
+  try { j = makeJob({ url: $('#url').value, start: $('#start').value, end: $('#end').value, thumb: $('#thumb').value.trim(), thumbOnly: $('#thumbOnly').checked, name: $('#name').value, formats: [...fmts], mode, quality, ...TL.forJob() }); }
   catch (x) { $('#err').textContent = x.message; return; }
   $('#go').disabled = true;
   try {
@@ -183,7 +186,7 @@ function renderJobs() {
         : j.canDrive === false ? '' : '<button class="btn small" data-drive="' + esc(j.id) + '"' + (dl[j.id] ? ' disabled' : '') + '>' + (dl[j.id] ? esc(dl[j.id].msg) : 'Save to Drive') + '</button>') +
       '</div>' : '';
     const links = '';
-    const times = j.thumbOnly ? 'Thumbnail only at ' + fmt(j.thumb) : fmt(j.start) + ' to ' + fmt(j.end) + (j.thumb != null ? ' &middot; thumbnail at ' + fmt(j.thumb) : '');
+    const times = j.thumbOnly ? 'Thumbnail only at ' + fmt(j.thumb) : (arr(j.scenes).length > 1 ? arr(j.scenes).length + ' scenes, ' + fmt(arr(j.scenes).reduce((a, c) => a + c.end - c.start, 0)) + ' long, from ' : '') + fmt(j.start) + ' to ' + fmt(j.end) + (j.thumb != null ? ' &middot; thumbnail at ' + fmt(j.thumb) : '');
     return '<div class="job"><div class="jtop"><span class="jname">' + esc(j.name) + '</span><span class="pill ' + esc(st) + '">' + esc(label) + '</span></div>' +
       '<div class="jmeta">' + times + ' &middot; ' + arr(j.formats).map(f => esc(f.replace('x', ':'))).join(', ') + (j.quality ? ' &middot; ' + esc(QUALITIES[j.quality] || j.quality) : '') + (st === 'running' || st === 'queued' ? ' &middot; ' + esc(j.stage) : '') + '</div>' +
       (st === 'running' ? '<div class="bar"><i style="width:' + (+j.progress || 2) + '%"></i></div>' : '') +
@@ -286,7 +289,7 @@ $('#jobs').addEventListener('click', async e => {
     }
     if (b.dataset.load) {
       const j = state.jobs.find(x => x.id === b.dataset.load);
-      if (j) { $('#url').value = j.url || j.file || ''; $('#start').value = fmt(j.start); $('#end').value = fmt(j.end); $('#name').value = j.name; $('#thumb').value = j.thumb != null ? fmt(j.thumb) : ''; $('#thumbOnly').checked = !!j.thumbOnly; $('#thumbOnly').onchange(); fmts = new Set(arr(j.formats)); mode = j.mode; quality = j.quality || '1080'; setChips(); preview(false); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+      if (j) { TL.close(); $('#url').value = j.url || j.file || ''; $('#start').value = TL.exact(j.start); $('#end').value = TL.exact(j.end); $('#name').value = j.name; $('#thumb').value = j.thumb != null ? TL.exact(j.thumb) : ''; $('#thumbOnly').checked = !!j.thumbOnly; $('#thumbOnly').onchange(); fmts = new Set(arr(j.formats)); mode = j.mode; quality = j.quality || '1080'; setChips(); preview(false); if (arr(j.scenes).length) TL.open(j.scenes); else window.scrollTo({ top: 0, behavior: 'smooth' }); }
     }
     await refresh();
   } catch (x) { alert(x.message); }
@@ -346,7 +349,7 @@ function applyParams(p) {
   if (QUALITIES[p.get('quality')]) quality = p.get('quality');
   setChips(); preview(false);
   history.replaceState(null, '', location.pathname);
-  if (p.get('go') === '1') submit();
+  if (p.get('go') === '1') submit(); else if (p.get('timeline') === '1') TL.open();
 }
 
 async function start() {

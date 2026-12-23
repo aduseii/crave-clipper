@@ -81,6 +81,56 @@ a.btn{text-decoration:none;display:inline-block}
 input[type=password]{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:12px;font:500 16px inherit;font-family:inherit;outline:none}
 input[type=password]:focus{border-color:var(--a2)}
 @media(max-width:600px){header{flex-wrap:wrap}.wrap{padding:18px 14px 50px}.row{grid-template-columns:1fr}}
+
+/* timeline editor */
+.tl{margin-top:20px}
+.tl button:focus-visible,.tl .chip:focus-visible{outline:2px solid #a78bfa;outline-offset:2px}
+.tl .btn[disabled]{opacity:.45;cursor:default}
+.tlhead{display:flex;align-items:center;gap:10px;margin-bottom:6px}.tlhead h2{margin:0;flex:1}
+.tlmsg{font-size:14px;font-weight:600;color:#c4b5fd}.tlmsg:empty{display:none}.tlmsg.bad{color:#fca5a5}
+.tlbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+.tlover{margin-top:14px}
+#tlOverBox{position:relative;height:46px;touch-action:none;cursor:pointer;user-select:none;-webkit-user-select:none}
+#tlOverCanvas{width:100%;height:46px;display:block;border-radius:8px}
+#tlMarks{position:absolute;inset:0;pointer-events:none}
+#tlMarks u,#tlMarks s{position:absolute;min-width:2px;text-decoration:none}
+#tlMarks u{bottom:-6px;height:3px;background:#a78bfa;border-radius:2px}
+#tlMarks s{top:0;height:100%;background:#ff4d6d66}
+#tlWin{position:absolute;top:-2px;bottom:-2px;min-width:18px;border:2px solid #fff;border-radius:8px;cursor:grab;box-shadow:0 0 0 1px #0008}
+#tlWin i{position:absolute;top:0;bottom:0;width:14px;cursor:ew-resize}#tlWin i[data-w=a]{left:-9px}#tlWin i[data-w=b]{right:-9px}
+#tlPeek{position:absolute;bottom:56px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px;text-align:center;font-size:12px;font-weight:700;z-index:3;pointer-events:none}
+#tlPeek canvas{display:block;width:160px;height:90px;border-radius:5px}
+.tlmain{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:20px;margin-top:18px}
+.tlmain>*{min-width:0}
+#tlStageBox{height:360px;background:#000;border-radius:12px;display:grid;place-items:center;overflow:hidden}
+#tlStage{max-width:100%;max-height:360px;display:block}
+#tlStageBox.drag #tlStage{cursor:ew-resize;touch-action:none}
+.tltime{font-weight:800;font-size:17px;font-variant-numeric:tabular-nums;min-width:86px}
+#tlFrame{font-variant-numeric:tabular-nums;font-size:12.5px;color:var(--muted)}
+#tlScroll{margin-top:14px;overflow-x:auto;overflow-y:hidden;border-radius:10px;background:var(--bg);border:1px solid var(--line);scrollbar-color:#4a4260 transparent}
+#tlInner{position:relative;height:118px;min-width:100%;user-select:none;-webkit-user-select:none;touch-action:pan-x;cursor:text}
+#tlCanvas{position:sticky;left:0;display:block;pointer-events:none}
+#tlScenes{position:absolute;inset:20px 0 0 0;pointer-events:none}
+.tlscene{position:absolute;top:0;bottom:0;pointer-events:auto;background:#ff4d6d26;box-shadow:inset 0 0 0 2px #ff4d6d99;border-radius:6px}
+.tlscene.on{background:#ff4d6d33;box-shadow:inset 0 0 0 3px #ff4d6d}
+.tlscene b{position:absolute;left:14px;top:5px;font-size:11px;line-height:18px;min-width:18px;text-align:center;background:#ff4d6d;color:#fff;border-radius:5px;pointer-events:none}
+.tlscene i{position:absolute;top:0;bottom:0;width:12px;background:#ff4d6d;cursor:ew-resize;touch-action:none}
+.tlscene i::after{content:"";position:absolute;left:5px;top:50%;width:2px;height:18px;margin-top:-9px;background:#fff;border-radius:2px}
+.tlscene i::before{content:"";position:absolute;inset:0 -8px}
+.tlscene i[data-edge=start]{left:0;border-radius:6px 0 0 6px}.tlscene i[data-edge=end]{right:0;border-radius:0 6px 6px 0}
+#tlHead{position:absolute;top:0;bottom:0;left:-1px;width:2px;background:#fff;pointer-events:none;box-shadow:0 0 0 1px #0006}
+#tlHead::before{content:"";position:absolute;left:-5px;top:0;border:6px solid transparent;border-top-color:#fff}
+.tlzoom{display:flex;align-items:center;gap:6px;margin-left:auto}.tlzoom input{width:110px}
+.tl input[type=range]{accent-color:#a78bfa}
+#tlList{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}
+.tlitem{display:flex;align-items:stretch;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--bg);flex:none}
+.tlitem.on{border-color:#ff4d6d}
+.tlitem button{background:none;border:0;color:var(--text);font:600 14px 'Plus Jakarta Sans',system-ui,sans-serif;padding:9px 11px;cursor:pointer}
+.tlitem button:hover{background:var(--panel2)}.tlitem button:disabled{opacity:.3;cursor:default;background:none}
+.tlpick{flex:1;text-align:left;font-variant-numeric:tabular-nums}.tlpick b{display:inline-block;min-width:20px;color:#ff8fa3}.tlpick em{font-style:normal;color:var(--muted);font-weight:500;margin-left:4px}
+#tlFrameBox{margin-top:18px}#tlPos{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:13px;color:var(--muted)}#tlPos input{flex:1;min-width:0}
+#tlVideos{position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none}
+@media(max-width:900px){.tlmain{grid-template-columns:minmax(0,1fr)}#tlStageBox{height:auto;max-height:360px}.tl .btn.small{padding:9px 12px}.tlzoom{margin-left:0}}
 </style>
 </head>
 <body>
@@ -114,6 +164,8 @@ input[type=password]:focus{border-color:var(--a2)}
         <div><label for="start">Start</label><div class="tin"><input type="text" id="start" placeholder="17:20" inputmode="decimal"><button class="btn small" data-set="start" title="Use the preview's current time">Now</button></div></div>
         <div><label for="end">End</label><div class="tin"><input type="text" id="end" placeholder="18:45" inputmode="decimal"><button class="btn small" data-set="end" title="Use the preview's current time">Now</button></div></div>
       </div>
+      <div class="hint" id="tlUsing" hidden></div>
+      <div class="field"><button class="btn" id="tlOpen">Open the timeline</button><div class="hint">See the video as frames, pick exact scenes, cut parts out and join scenes. Works for videos on your PC too.</div></div>
       <div class="field">
         <label for="thumb">Thumbnail at <span style="text-transform:none;letter-spacing:0;font-weight:500">(optional)</span></label>
         <div class="tin"><input type="text" id="thumb" placeholder="17:45" inputmode="decimal"><button class="btn small" data-set="thumb" title="Use the preview's current time">Now</button><button class="btn small" id="thumbShow">Show frame</button></div>
@@ -156,11 +208,61 @@ input[type=password]:focus{border-color:var(--a2)}
     </div>
     <div class="card">
       <label>Preview</label>
-      <div class="preview" id="preview"><div id="pvMsg">Paste a YouTube link to preview the moment.<br>Videos from your PC have no preview here: type the times.</div><div id="player" hidden></div></div>
+      <div class="preview" id="preview"><div id="pvMsg">Paste a YouTube link to preview the moment.<br>For a video on your PC, open the timeline to see it.</div><div id="player" hidden></div></div>
       <div class="len" id="len"></div>
       <div class="field"><button class="btn small" id="replay">Replay the clip</button></div>
     </div>
   </div>
+
+  <section class="card tl" id="tl" hidden aria-label="Timeline">
+    <div class="tlhead"><h2>Timeline</h2><button class="btn small" id="tlRetry" hidden>Try again</button><button class="btn small" id="tlClose">Close</button></div>
+    <div class="tlmsg" id="tlMsg" role="status"></div>
+    <div class="tlover" id="tlOver" hidden>
+      <div id="tlOverBox"><canvas id="tlOverCanvas"></canvas><div id="tlMarks"></div><div id="tlWin"><i data-w="a"></i><i data-w="b"></i></div><div id="tlPeek" hidden><canvas width="160" height="90"></canvas><span></span></div></div>
+      <div class="tlbar"><button class="btn small" id="tlLoad">Load this part</button><span class="hint" style="margin:0"><b id="tlWinText" style="color:var(--text)"></b>. Drag the white box to another part of the video, up to 10 minutes at a time.</span></div>
+    </div>
+    <div id="tlEdit" hidden>
+      <div class="tlmain">
+        <div>
+          <div id="tlStageBox"><canvas id="tlStage"></canvas></div>
+          <div class="tlbar">
+            <button class="btn small" id="tlPlay">Play</button>
+            <button class="btn small" id="tlBack" title="One frame back (left arrow)">&minus;1 frame</button>
+            <button class="btn small" id="tlFwd" title="One frame forward (right arrow)">+1 frame</button>
+            <button class="btn small" id="tlPrev" title="Previous shot (up arrow)">Previous shot</button>
+            <button class="btn small" id="tlNext" title="Next shot (down arrow)">Next shot</button>
+            <span class="tltime" id="tlTime"></span><span id="tlFrame"></span>
+          </div>
+        </div>
+        <div>
+          <label>Scenes, in playing order <span id="tlTotal" style="text-transform:none;letter-spacing:0;font-weight:600;margin-left:6px"></span></label>
+          <div id="tlList"></div>
+          <div class="tlbar"><button class="btn small" id="tlResult">Play the result</button>
+            <span class="chips" id="tlView"><span class="chip" data-v="16x9">16:9</span><span class="chip" data-v="4x5">4:5</span><span class="chip" data-v="9x16">9:16</span></span></div>
+          <div id="tlFrameBox">
+            <label id="tlFrameTitle"></label>
+            <div class="chips" id="tlMode"><span class="chip" data-m="fit">Fit</span><span class="chip" data-m="crop">Fill</span></div>
+            <div id="tlPos"><span>Left</span><input type="range" id="tlX" min="0" max="100" step="0.5" aria-label="Crop position"><span>Right</span></div>
+            <button class="btn small" id="tlAll" style="margin-top:12px">Use this framing on every scene</button>
+          </div>
+        </div>
+      </div>
+      <div id="tlScroll"><div id="tlInner"><canvas id="tlCanvas"></canvas><div id="tlScenes"></div><div id="tlHead"></div></div></div>
+      <div class="tlbar">
+        <button class="btn small" id="tlAdd" title="A">Add this shot</button>
+        <button class="btn small" id="tlIn" title="I">Start here</button>
+        <button class="btn small" id="tlOut" title="O">End here</button>
+        <button class="btn small" id="tlSplit" title="S">Split</button>
+        <button class="btn small" id="tlDel" title="Delete">Remove scene</button>
+        <button class="btn small" id="tlUndo" title="Ctrl+Z">Undo</button>
+        <button class="btn small" id="tlThumb">Use frame as thumbnail</button>
+        <span class="tlzoom"><button class="btn small" id="tlZoomOut" aria-label="Zoom out">&minus;</button><input type="range" id="tlZoom" min="0" max="100" step="0.5" value="0" aria-label="Zoom"><button class="btn small" id="tlZoomIn" aria-label="Zoom in">+</button></span>
+      </div>
+      <div class="hint">Yellow lines are where the picture cuts to a new shot; handles snap to them. To cut something out of the middle, press Split before it and after it, then remove the piece in between.</div>
+      <div class="field"><button class="btn primary" id="tlGo">Clip it</button></div>
+    </div>
+    <div id="tlVideos" aria-hidden="true"></div>
+  </section>
 
   <h2 id="jobsTitle">Clips</h2>
   <div class="hint" style="margin:-6px 0 12px">Finished clips are kept on your PC in Videos\Sitcom Crave Clips. Press <b>Download</b> to get a file on this device (your PC has to be on), or <b>Save to Drive</b> to put the clip in Google Drive &rsaquo; Crave Clipper &rsaquo; Clips. The list here keeps the last 8 days.</div>
@@ -177,6 +279,7 @@ input[type=password]:focus{border-color:var(--a2)}
     <button class="btn" id="sClose">Close</button>
   </div>
 </dialog>
-<script src="app.js?v=1.2.1"></script>
+<script src="timeline.js?v=1.6.0"></script>
+<script src="app.js?v=1.6.0"></script>
 </body>
 </html>
