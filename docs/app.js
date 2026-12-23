@@ -212,7 +212,7 @@ async function waitFor(req, onProgress) {
   while (Date.now() - t0 < 15 * 60000) {
     await sleep(1500);
     const s = await redis('GET', 'cc:send:' + req);
-    if (!s) { if (Date.now() - t0 > 45000) throw new Error(pcOnline() ? 'Your PC didn\'t answer. Try again.' : 'Your PC is off or asleep. Turn it on and try again.'); continue; }
+    if (!s) { if (Date.now() - t0 > 45000) throw new Error(pcOnline() ? 'Your PC didn\'t answer. Try again.' : 'Crave Clipper isn\'t running on your PC. Open it there from the Start menu and try again.'); continue; }
     const v = JSON.parse(s);
     if (v.status === 'error') throw new Error(v.error || 'The PC couldn\'t do that.');
     if (v.status === 'ready' || v.status === 'done') return v;
@@ -246,7 +246,7 @@ async function download(key) {
   if (state.worker && older(state.worker.version, PC_NEEDS)) { alert(OLD_PC); return; }
   const [id, name] = [key.slice(0, key.indexOf('|')), key.slice(key.indexOf('|') + 1)];
   const j = state.jobs.find(x => x.id === id); if (!j) return;
-  if (!pcOnline()) { alert('Your PC is off or asleep, so it can\'t send the file. Turn it on and try again, or use Save to Drive later.'); return; }
+  if (!pcOnline()) { alert('Crave Clipper isn\'t running on your PC, so it can\'t send the file. Open it there from the Start menu and try again.'); return; }
   const set = msg => { dl[key] = { msg }; renderJobs(); };
   try {
     set('Asking your PC...');
@@ -260,7 +260,7 @@ async function download(key) {
 async function toDrive(id) {
   if (state.worker && older(state.worker.version, PC_NEEDS)) { alert(OLD_PC); return; }
   const j = state.jobs.find(x => x.id === id); if (!j) return;
-  if (!pcOnline()) { alert('Your PC is off or asleep. Turn it on and try again.'); return; }
+  if (!pcOnline()) { alert('Crave Clipper isn\'t running on your PC. Open it there from the Start menu and try again.'); return; }
   dl[id] = { msg: 'Saving to Drive...' }; renderJobs();
   try { const req = await ask('drive', j); await waitFor(req); redis('DEL', 'cc:send:' + req).catch(() => { }); }
   catch (x) { alert(x.message); }
@@ -306,7 +306,7 @@ function renderPc() {
   $('#pcBanner').innerHTML = !w
     ? 'Your PC isn\'t connected yet. Install Crave Clipper on it, then open <b>Settings</b> here and click <b>Connect this PC</b> on the PC.'
     : old ? 'Your PC has Crave Clipper ' + esc(w.version) + '. Quality choices, Download and Save to Drive need ' + PC_NEEDS + ' or newer. On the PC, right-click the Crave Clipper tray icon and choose <b>Check for updates</b>.'
-    : 'Your PC is offline. Waiting clips start as soon as it\'s on with Crave Clipper running.';
+    : 'Crave Clipper isn\'t running on your PC. Open it there from the Start menu and your waiting clips will start.';
 }
 
 async function refresh() {

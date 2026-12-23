@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.6.0'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.6.1'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -69,7 +69,7 @@ $Defaults = [ordered]@{
     Cookies          = ''
     Formats          = @('16x9', '4x5')
     Mode             = 'fit'
-    StartWithWindows = $true
+    AutoStart        = $false     # start with Windows: off unless ticked in Settings (replaces StartWithWindows, which was on)
     LastToolUpdate   = ''
     Server           = ''
     WorkerKey        = ''
@@ -1594,9 +1594,9 @@ $('#timeline').onclick=()=>{
   window.open('https://aduseii.github.io/crave-clipper/?'+q,'_blank','noopener');
 };
 $('#openFolder').onclick=()=>api('/api/open',{}).catch(x=>alert(x.message));
-$('#openSettings').onclick=()=>{const s=state.settings;$('#sOut').value=s.OutDir||'';$('#sQueue').value=s.QueueDir||'';$('#sCookies').value=s.Cookies||'';$('#sStartup').checked=!!s.StartWithWindows;$('#sLocal').checked=s.UseLocal!==false;$('#sDirs').value=[].concat(s.LocalDirs||[]).join('\n');$('#settings').showModal()};
+$('#openSettings').onclick=()=>{const s=state.settings;$('#sOut').value=s.OutDir||'';$('#sQueue').value=s.QueueDir||'';$('#sCookies').value=s.Cookies||'';$('#sStartup').checked=!!s.AutoStart;$('#sLocal').checked=s.UseLocal!==false;$('#sDirs').value=[].concat(s.LocalDirs||[]).join('\n');$('#settings').showModal()};
 $('#sCancel').onclick=()=>$('#settings').close();
-$('#sSave').onclick=async()=>{try{await api('/api/settings',{OutDir:$('#sOut').value.trim(),QueueDir:$('#sQueue').value.trim(),Cookies:$('#sCookies').value,StartWithWindows:$('#sStartup').checked,UseLocal:$('#sLocal').checked,LocalDirs:$('#sDirs').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),Formats:[...fmts],Mode:mode});$('#settings').close();refresh()}catch(x){alert(x.message)}};
+$('#sSave').onclick=async()=>{try{await api('/api/settings',{OutDir:$('#sOut').value.trim(),QueueDir:$('#sQueue').value.trim(),Cookies:$('#sCookies').value,AutoStart:$('#sStartup').checked,UseLocal:$('#sLocal').checked,LocalDirs:$('#sDirs').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),Formats:[...fmts],Mode:mode});$('#settings').close();refresh()}catch(x){alert(x.message)}};
 $('#updTools').onclick=async()=>{try{await api('/api/update-tools');alert('Updating yt-dlp in the background.')}catch(x){alert(x.message)}};
 
 refresh();setInterval(refresh,1000);
@@ -1684,7 +1684,7 @@ function Handle-Request($ctx) {
                 if ($null -ne $d.LocalDirs) { $script:S['LocalDirs'] = @(@($d.LocalDirs) | ForEach-Object { ([string]$_).Trim().Trim('"') } | Where-Object { $_ }); $script:LocalIndex = $null }
                 if ($d.Formats) { $script:S['Formats'] = @($d.Formats) }
                 if ($d.Mode -eq 'fit' -or $d.Mode -eq 'crop') { $script:S['Mode'] = [string]$d.Mode }
-                if ($null -ne $d.StartWithWindows) { $script:S['StartWithWindows'] = [bool]$d.StartWithWindows; Set-Startup ([bool]$d.StartWithWindows) }
+                if ($null -ne $d.AutoStart) { $script:S['AutoStart'] = [bool]$d.AutoStart; Set-Startup ([bool]$d.AutoStart) }
                 Save-Settings
                 Send-Json $ctx @{ ok = $true }
             }
@@ -1786,7 +1786,7 @@ function Set-Startup([bool]$on) {
     } catch { Write-Log "startup: $_" }
 }
 Ensure-Launcher
-if ($script:S['StartWithWindows']) { Set-Startup $true }
+Set-Startup ([bool]$script:S['AutoStart'])   # off also clears the entry older versions added
 
 # ---------------------------------------------------------------- tray
 $script:tray = New-Object System.Windows.Forms.NotifyIcon

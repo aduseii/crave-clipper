@@ -34,7 +34,7 @@ const TL = (() => {
 
   // ---------------------------------------------------------------- asking the PC
   async function askPc(action, extra, onProgress) {
-    if (!pcOnline()) throw new Error('Your PC is off or asleep. Turn it on with Crave Clipper running, then try again.');
+    if (!pcOnline()) throw new Error('Crave Clipper isn\'t running on your PC. Open it there from the Start menu, then try again.');
     if (older(state.worker.version, PC_VERSION)) throw new Error('The timeline needs Crave Clipper ' + PC_VERSION + ' on the PC (it has ' + state.worker.version + '). It updates itself within half an hour, or right-click its tray icon and choose Check for updates.');
     const req = newReq();
     await redis('RPUSH', 'cc:actions', JSON.stringify({ req, id: req, action, ...src, ...extra }));

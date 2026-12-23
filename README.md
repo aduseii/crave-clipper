@@ -32,6 +32,8 @@ The PC app also has its own local page at **http://localhost:8765** that works w
    If Windows says "Windows protected your PC", click **More info → Run anyway**.
 2. It starts in the tray (pink-purple play icon), opens the page in your browser, and is in the
    Start menu as **Crave Clipper**.
+   It doesn't start with Windows: open it from the Start menu before clipping, or tick **Start with
+   Windows** in the PC page's Settings.
 3. The first time, it downloads yt-dlp, FFmpeg and Deno (yt-dlp needs Deno for YouTube) into
    `%LOCALAPPDATA%\CraveClipper\bin`. That takes a few minutes; a banner on the page shows progress.
 
