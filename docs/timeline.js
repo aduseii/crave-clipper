@@ -35,7 +35,7 @@ const TL = (() => {
   const selected = () => scenes.find(c => c.id === sel);
   const tallView = () => fmts.has('4x5') ? '4x5' : '9x16';
   const total = () => scenes.reduce((a, c) => a + c.end - c.start, 0);
-  const say = (m, bad) => { const e = q('#tlMsg'); e.textContent = m || ''; e.classList.toggle('bad', !!bad); q('#tlStat').classList.toggle('busy', !!m && !bad && (!part || !!loading) && !/^Drag/.test(m)); };
+  const say = (m, bad) => { const e = q('#tlMsg'); e.textContent = m || ''; e.classList.toggle('bad', !!bad); q('#tlStat').classList.toggle('busy', !!m && !bad && (!part || !!loading) && !/^Click/.test(m)); };
 
   // ---------------------------------------------------------------- asking the PC
   // Not running yet is normal (it doesn't start with Windows), so wait for it instead of failing.
@@ -86,7 +86,7 @@ const TL = (() => {
       else { const a = clamp(near - 30, 0, board.duration - 180); win = { a, b: a + 180 }; }
       drawOver(); say('');
       if (first || board.duration <= MAX_PART || near > 0) loadPart();
-      else say('Drag the white box to the part you want, then press Show this part.');
+      else say('Click the part of the video you want.');
     } catch (x) { if (my === gen) { say(explain(x.message), true); q('#tlRetry').hidden = false; } }
   }
 
@@ -195,7 +195,7 @@ const TL = (() => {
     q('#tlVideos').innerHTML = ''; picked = null; lost = false;
     parts = []; part = null; loading = null; board = null; boardImgs = []; scenes = []; sel = null; undo = []; isOpen = false; src = null; t = 0; waiting = false;
     q('#tlOver').hidden = true; q('#tlRetry').hidden = true; q('#name').placeholder = 'Denise Richards plane search'; q('#tlList').innerHTML = '';
-    say(''); showStage(); syncForm();
+    say(''); showStage(); syncForm(); paintEdges(); drawEdges();
   }
 
   // The timeline's own picture takes the YouTube player's place once it's loaded.
@@ -209,10 +209,19 @@ const TL = (() => {
   // typed times can point outside the part that's loaded
   function follow() {
     const c = scenes.length === 1 && scenes[0];
-    if (!c || !board || loading || partAt(c.start) || c.start >= board.duration) return;
+    if (!c || !board || loading || c.start >= board.duration) return;
+    const p = partAt(c.start);
+    if (p) { if (p !== part || (c.end - c.start) * pps < 80) usePart(p, c.start); return; }     // too small to grab: zoom in on it
     win = windowFor(c); loadPart();
   }
 
+  // goes to the part marked on the overview: at once if it's loaded already, otherwise the PC sends it
+  let goTimer;
+  function goWin() {
+    if (!board || loading || part && Math.abs(win.a - part.start) < .5 && Math.abs(win.b - part.end) < .5) return;
+    const p = parts.find(p => win.a >= p.start - .5 && win.b <= p.end + .5);
+    if (p) usePart(p, clamp((win.a + win.b) / 2, p.start, p.end)); else loadPart();
+  }
   async function loadPart() {
     if (loading || !board) return;
     const my = gen, a = Math.floor(win.a), b = Math.min(Math.ceil(win.b), board.duration, a + MAX_PART);
@@ -393,7 +402,6 @@ const TL = (() => {
   }
   function playIcon() {
     q('#pcPlay').classList.toggle('on', playing); q('#pcPlay').setAttribute('aria-label', playing ? 'Pause' : 'Play');
-    q('#tlPlay').textContent = playing ? 'Pause' : 'Play';
     q('#tlResult').textContent = playing && result != null ? 'Stop' : 'Play the clip';
     paintEdges();
   }
@@ -444,15 +452,14 @@ const TL = (() => {
     if (replay) checkEdge(which);
   }
   function paintEdges() {
-    const c = part && checked(), n = scenes.length > 1 && c ? 'Scene ' + (scenes.indexOf(c) + 1) + ' ' : '';
-    q('#tlEdges').hidden = !c; if (!c) return;
+    const c = part && checked(), n = scenes.length > 1 ? 'Scene ' + (scenes.indexOf(checked()) + 1) + ' ' : '';
     document.querySelectorAll('.tledge').forEach(el => {
-      const w = el.dataset.which, here = edgePart(c, w), on = check && check.which === w, word = w === 'start' ? 'start' : 'end';
-      el.querySelector('.edgename').textContent = n ? n + word + 's at' : w === 'start' ? 'Starts at' : 'Ends at';
-      el.querySelector('.edgetime').textContent = exact(c[w]);
-      el.querySelector('.edgeplay').textContent = on ? 'Stop' : here ? 'Play the ' + word : 'Load the ' + word;
-      el.querySelector('.edgeplay').disabled = !here && !!loading;
-      el.classList.toggle('on', !!on);
+      const w = el.dataset.which, here = c && edgePart(c, w), on = !!check && check.which === w, pic = el.querySelector('.edgepic');
+      el.querySelector('.edgename').textContent = n ? n + w : w === 'start' ? 'Start' : 'End';
+      const what = (on ? 'Stop' : here || !c ? 'Play the ' + w : 'Load the ' + w);
+      pic.setAttribute('aria-label', what); pic.title = what; pic.classList.toggle('none', !c);
+      pic.disabled = !c || !here && !!loading;
+      el.classList.toggle('on', on);
     });
   }
   function drawEdges() {
@@ -511,10 +518,8 @@ const TL = (() => {
   function playhead() {
     if (!part) return;
     q('#tlHead').style.transform = 'translateX(' + X(t) + 'px)';
-    q('#tlTime').textContent = exact(Math.floor(t * 100 + .001) / 100);
     const bar = q('#pcSeek'), len = part.end - part.start; bar.max = len; bar.value = t - part.start;
-    q('#pcTime').textContent = fmt(t) + ' / ' + fmt(part.end); bar.setAttribute('aria-valuetext', fmt(t));
-    q('#tlFrame').textContent = 'frame ' + (frameNo(t) % Math.round(part.fps) + 1) + ' of ' + Math.round(part.fps);
+    q('#pcTime').textContent = fmt(t) + (Math.floor(t * 100 + .001) / 100 % 1).toFixed(2).slice(1) + ' / ' + fmt(part.end); bar.setAttribute('aria-valuetext', fmt(t));
   }
 
   const isText = e => /^(SELECT|TEXTAREA)$/.test(e.tagName) || e.tagName === 'INPUT' && /^(text|password)$/.test(e.type);
@@ -604,7 +609,6 @@ const TL = (() => {
     q('#tlMarks').innerHTML = parts.map(p => '<u style="left:' + pc(p.start) + ';width:' + pc(p.end - p.start) + '"></u>').join('') +
       scenes.map(c => '<s style="left:' + pc(c.start) + ';width:' + pc(c.end - c.start) + '"></s>').join('');
     const el = q('#tlWin'); el.style.left = pc(win.a); el.style.width = pc(win.b - win.a);
-    q('#tlWinText').textContent = fmt(win.a) + ' to ' + fmt(win.b) + ' of ' + fmt(board.duration);
     buttons();
   }
   function boardFrame(g, s, x, y, w, h) {
@@ -624,9 +628,6 @@ const TL = (() => {
 
   // ---------------------------------------------------------------- everything else on screen
   function buttons() {
-    const same = part && Math.abs(win.a - part.start) < .5 && Math.abs(win.b - part.end) < .5;
-    q('#tlLoad').disabled = !!loading; q('#tlLoad').hidden = !!same && !loading;
-    q('#tlLoad').textContent = loading ? 'Loading...' : 'Show this part';
     q('#tlUndo').disabled = !undo.length;
     q('#tlDel').disabled = !selected();
   }
@@ -637,32 +638,26 @@ const TL = (() => {
     q('#tlScenesBox').hidden = scenes.length < 2;
     q('#tlList').innerHTML = scenes.map((s, i) =>
       '<div class="tlitem' + (s.id === sel ? ' on' : '') + '"><button class="tlpick" data-pick="' + s.id + '"><b>' + (i + 1) + '</b> ' + exact(s.start) + ' to ' + exact(s.end) + ' <em>' + (s.end - s.start).toFixed(1) + 's' + (partAt(s.start) ? '' : ' &middot; not loaded') + '</em></button>' +
-      (scenes.length > 1 ? '<button data-left="' + s.id + '" aria-label="Play scene ' + (i + 1) + ' earlier"' + (i ? '' : ' disabled') + '>&larr;</button><button data-right="' + s.id + '" aria-label="Play scene ' + (i + 1) + ' later"' + (i < scenes.length - 1 ? '' : ' disabled') + '>&rarr;</button>' : '') +
-      '<button data-del="' + s.id + '" aria-label="Remove scene ' + (i + 1) + '">&times;</button></div>').join('');
-    q('#tlTotal').textContent = total().toFixed(1) + ' seconds in all';
+      (s.id === sel ? '<button data-left="' + s.id + '" aria-label="Play scene ' + (i + 1) + ' earlier"' + (i ? '' : ' disabled') + '>&larr;</button><button data-right="' + s.id + '" aria-label="Play scene ' + (i + 1) + ' later"' + (i < scenes.length - 1 ? '' : ' disabled') + '>&rarr;</button><button data-del="' + s.id + '" aria-label="Remove scene ' + (i + 1) + '">&times;</button>' : '') + '</div>').join('');
     const tall = fmts.has('4x5') || fmts.has('9x16');     // framing only matters for the tall shapes
-    if (view !== '16x9' && !fmts.has(view)) view = '16x9';
-    q('#tlView').hidden = !tall || !part; q('#tlFrameBox').hidden = !c || !tall; q('#modeBox').hidden = !tall || !!c;
-    if (c) {
-      q('#tlFrameTitle').textContent = (scenes.length > 1 ? 'Scene ' + (scenes.indexOf(c) + 1) + ' framing' : 'Framing') + ' in 4:5 and 9:16';
-      document.querySelectorAll('#tlMode .chip').forEach(b => b.classList.toggle('on', b.dataset.m === c.mode));
-      q('#tlPos').hidden = c.mode !== 'crop'; q('#tlX').value = c.x * 100; q('#tlAll').hidden = scenes.length < 2;
-    }
-    document.querySelectorAll('#tlView .chip').forEach(b => { b.classList.toggle('on', b.dataset.v === view); b.hidden = b.dataset.v !== '16x9' && !fmts.has(b.dataset.v); });
+    if (!fmts.has(view)) view = ['9x16', '4x5', '16x9'].find(f => fmts.has(f));     // the picture shows the shape being made
+    q('#tlPos').hidden = !c || c.mode !== 'crop'; q('#tlAll').hidden = !tall || !c || scenes.length < 2;
+    if (c) { q('#tlX').value = c.x * 100; document.querySelectorAll('#mode .chip').forEach(b => b.classList.toggle('on', b.dataset.m === c.mode)); }
     paintStrip(); drawOver(); drawStage(); buttons();
   }
-  // one scene: its times show in Start and End, and typing there moves it. More: the timeline is in charge.
+  // Start and End show the selected scene's times, and typing there moves it
   function syncForm() {
-    const many = scenes.length > 1;
-    q('#clipTimes').classList.toggle('dim', many || q('#thumbOnly').checked);
-    q('#tlUsing').hidden = !many; q('#tlUsing').textContent = 'Joining ' + scenes.length + ' scenes from the timeline.';
-    if (scenes.length) { q('#start').value = exact(many ? Math.min(...scenes.map(c => c.start)) : scenes[0].start); q('#end').value = exact(many ? Math.max(...scenes.map(c => c.end)) : scenes[0].end); }
+    const c = checked();
+    q('#clipTimes').classList.toggle('dim', q('#thumbOnly').checked);
+    if (c) { q('#start').value = exact(c.start); q('#end').value = exact(c.end); }
     if (typeof lenText === 'function' && isOpen) lenText();
   }
   function typed() {
-    if (!isOpen || scenes.length > 1) return;
-    const a = secs(q('#start').value), b = secs(q('#end').value); if (a == null || b == null || b <= a) return;
-    if (scenes.length) Object.assign(scenes[0], { start: a, end: b }); else { scenes = [{ id: nextId++, start: a, end: b, mode, x: .5 }]; sel = scenes[0].id; }
+    if (!isOpen) return;
+    const a = secs(q('#start').value), b = secs(q('#end').value), c = checked(); if (a == null || b == null || b <= a) return;
+    if (scenes.some(o => o !== c && a < o.end - .002 && b > o.start + .002)) { say('That runs into another scene.', true); return; }
+    say('');
+    if (c) Object.assign(c, { start: a, end: b }); else { scenes = [{ id: nextId++, start: a, end: b, mode, x: .5 }]; sel = scenes[0].id; }
     paintStrip(); drawOver(); buttons();
   }
 
@@ -718,21 +713,22 @@ const TL = (() => {
     e.preventDefault(); zoom(pps * Math.exp(-e.deltaY * .004), timeAt(e));
   }, { passive: false });
   q('#tlZoom').addEventListener('input', e => { if (part) zoom(fitPps() * Math.pow(maxPps() / fitPps(), e.target.value / 100)); });
-  q('#tlZoomIn').onclick = () => part && zoom(pps * 1.8);
-  q('#tlZoomOut').onclick = () => part && zoom(pps / 1.8);
 
   drag(q('#tlOverBox'), e => {
     if (!board || loading) return null;
+    clearTimeout(goTimer);
     const box = q('#tlOverBox').getBoundingClientRect(), at = ev => clamp((ev.clientX - box.left) / box.width, 0, 1) * board.duration;
     const edge = e.target.dataset.w, len = win.b - win.a, first = at(e), min = Math.min(10, board.duration);
     if (!edge && (first < win.a || first > win.b)) { win.a = clamp(first - len / 2, 0, board.duration - len); win.b = win.a + len; }
-    const from = { ...win }; drawOver();
+    const from = { ...win }, x0 = e.clientX; let moved = false; drawOver();
     return ev => {
-      const d = at(ev) - first;
+      const d = at(ev) - first, end = ev.type !== 'pointermove'; moved = moved || Math.abs(ev.clientX - x0) > 3;
+      if (end && !moved && part && first >= part.start && first < part.end) { win = { a: part.start, b: part.end }; drawOver(); jumpTo(first); center(first); return; }
+      if (!moved && !end) return;
       if (edge === 'a') win.a = clamp(from.a + d, Math.max(0, win.b - MAX_PART), win.b - min);
       else if (edge === 'b') win.b = clamp(from.b + d, win.a + min, Math.min(board.duration, win.a + MAX_PART));
       else { win.a = clamp(from.a + d, 0, board.duration - len); win.b = win.a + len; }
-      drawOver(); peek(ev); if (ev.type !== 'pointermove' && ev.pointerType !== 'mouse') q('#tlPeek').hidden = true;
+      drawOver(); peek(ev); if (end) goTimer = setTimeout(goWin, 600); if (end && ev.pointerType !== 'mouse') q('#tlPeek').hidden = true;
     };
   });
   q('#tlOverBox').addEventListener('pointermove', e => { if (board && e.pointerType === 'mouse') peek(e); });
@@ -751,8 +747,6 @@ const TL = (() => {
   q('#tlX').addEventListener('input', e => { const c = selected(); if (!c) return; xBefore = xBefore || JSON.stringify({ scenes, sel }); c.x = e.target.value / 100; if (view === '16x9') { view = tallView(); paint(); } if (sceneAt(t) !== c) pick(c.id); drawStage(); });
   q('#tlX').addEventListener('change', () => { if (xBefore) undo.push(xBefore); xBefore = null; paint(); });
 
-  document.querySelectorAll('#tlView .chip').forEach(b => b.onclick = () => { view = b.dataset.v; paint(); });
-  document.querySelectorAll('#tlMode .chip').forEach(b => b.onclick = () => { change(() => { selected().mode = b.dataset.m; }); if (view === '16x9') { view = tallView(); paint(); } });
   q('#tlAll').onclick = () => change(() => { const c = selected(); scenes.forEach(s => { s.mode = c.mode; s.x = c.x; }); });
   q('#tlList').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
@@ -761,10 +755,8 @@ const TL = (() => {
     if (d.left || d.right) change(() => { const i = scenes.findIndex(c => c.id === +(d.left || d.right)), k = i + (d.left ? -1 : 1); if (scenes[k]) [scenes[i], scenes[k]] = [scenes[k], scenes[i]]; });
   });
   q('#tlRetry').onclick = async () => { if (lost) { const my = gen; if (await locate(my, !board) && !board && my === gen) { picked = null; fromPc(my); } return; } if (board) { loadPart(); return; } const keep = scenes.map(pub); close(); open(keep.length ? keep : null); };
-  q('#tlLoad').onclick = loadPart;
-  q('#tlPlay').onclick = q('#pcPlay').onclick = toggle;
+  q('#pcPlay').onclick = toggle;
   q('#tlStageBox').addEventListener('click', e => { if (!q('#tlStageBox').classList.contains('drag')) toggle(); });
-  q('#pcBack').onclick = () => jumpTo(t - 5); q('#pcFwd').onclick = () => jumpTo(t + 5);
   q('#pcSeek').addEventListener('input', e => { if (part) jumpTo(part.start + +e.target.value); });
   q('#pcMute').onclick = () => { if (muted || !volume) { muted = false; volume = volume || 1; } else muted = true; sound(); };
   q('#pcVol').addEventListener('input', e => { volume = e.target.value / 100; muted = false; sound(); });
@@ -776,9 +768,8 @@ const TL = (() => {
   q('#work').addEventListener('pointerup', e => { if (e.target.type === 'range') setTimeout(() => e.target.blur()); });
   document.querySelectorAll('.tledge').forEach(el => {
     const w = el.dataset.which;
-    el.querySelector('.edgeplay').onclick = () => checkEdge(w);
     el.querySelector('.edgepic').onclick = () => checkEdge(w);
-    el.querySelectorAll('[data-by]').forEach(b => { b.onclick = () => nudge(w, +b.dataset.by); });
+    q('#' + w).addEventListener('keydown', e => { const by = { ArrowUp: 1, ArrowDown: -1 }[e.key]; if (by && part) { e.preventDefault(); nudge(w, by); } });
   });
   q('#tlResult').onclick = () => {
     if (!part) { preview(true); return; }
@@ -794,8 +785,7 @@ const TL = (() => {
     const s = playerTime(); if (s == null) return;          // before the timeline is ready: the YouTube player's time
     q('#' + edge).value = exact(Math.floor(s * 10) / 10); typed(); follow(); lenText(); q('#err').textContent = '';
   };
-  q('#tlThumb').onclick = () => { q('#thumb').value = exact(frameTime(frameNo(t))); lenText(); moreText(); say('Thumbnail set to ' + q('#thumb').value + '.'); };
-  for (const i of ['#start', '#end']) { q(i).addEventListener('input', typed); q(i).addEventListener('change', follow); }
+  for (const i of ['#start', '#end']) { q(i).addEventListener('input', typed); q(i).addEventListener('change', () => { if (scenes.length > 1) syncForm(); follow(); }); }
   q('#url').addEventListener('input', () => { if (!isOpen) return; const raw = q('#url').value.trim().replace(/^"|"$/g, ''); if ((vid(raw) || raw) !== src.key) { close(); for (const i of ['#start', '#end', '#thumb']) q(i).value = ''; } });
   q('#thumbOnly').addEventListener('change', syncForm);
   document.addEventListener('keydown', e => {
@@ -807,10 +797,10 @@ const TL = (() => {
     if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); doUndo(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target.type === 'range' && k.startsWith('arrow')) return;
-    const f = { j: () => jumpTo(t - 5), l: () => jumpTo(t + 5), arrowleft: () => step(e.shiftKey ? -Math.round(part.fps) : -1), arrowright: () => step(e.shiftKey ? Math.round(part.fps) : 1), arrowup: () => jump(-1), arrowdown: () => jump(1), i: () => setEdge('start'), o: () => setEdge('end'), '[': () => checkEdge('start'), ']': () => checkEdge('end'), a: addShot, s: split, delete: () => sel && remove(sel), backspace: () => sel && remove(sel) }[k];
+    const f = { j: () => jumpTo(t - 5), l: () => jumpTo(t + 5), arrowleft: () => step(e.shiftKey ? -Math.round(part.fps) : -1), arrowright: () => step(e.shiftKey ? Math.round(part.fps) : 1), arrowup: () => jump(-1), arrowdown: () => jump(1), i: () => setEdge('start'), o: () => setEdge('end'), '[': () => checkEdge('start'), ']': () => checkEdge('end'), '+': () => zoom(pps * 1.8), '=': () => zoom(pps * 1.8), '-': () => zoom(pps / 1.8), a: addShot, s: split, delete: () => sel && remove(sel), backspace: () => sel && remove(sel) }[k];
     if (f && inView) { e.preventDefault(); f(); }
   });
   new ResizeObserver(() => { if (isOpen) { if (part) { pps = clamp(pps, fitPps(), maxPps()); layout(); paintStrip(); } drawOver(); } }).observe(q('#tl'));
 
-  return { open, openFile, close, forJob, exact, paint: () => { if (isOpen) paint(); }, get key() { return src && src.key; }, get waiting() { return waiting; }, get ready() { return !!part; }, get joined() { return scenes.length > 1 ? total() : 0; }, setMode: m => { if (scenes.length) change(() => scenes.forEach(c => { c.mode = m; })); }, get isOpen() { return isOpen; } };
+  return { open, openFile, close, forJob, exact, paint: () => { if (isOpen) paint(); }, get key() { return src && src.key; }, get waiting() { return waiting; }, get ready() { return !!part; }, get joined() { return scenes.length > 1 ? total() : 0; }, get count() { return scenes.length; }, get now() { return exact(frameTime(frameNo(t))); }, view: f => { view = f; }, setMode: m => { const c = selected() || scenes[0]; if (c) change(() => { c.mode = m; }); if (view === '16x9') view = tallView(); }, get isOpen() { return isOpen; } };
 })();
