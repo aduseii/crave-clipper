@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.9.1'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.9.2'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -1411,8 +1411,8 @@ $Html = @'
 body{margin:0;background:radial-gradient(1200px 600px at 10% -10%,#2a1640 0,transparent 60%),var(--bg);color:var(--text);font:15px/1.5 'Plus Jakarta Sans',system-ui,'Segoe UI',sans-serif;min-height:100vh}
 .wrap{max-width:1120px;margin:0 auto;padding:28px 20px 60px}
 header{display:flex;align-items:center;gap:14px;margin-bottom:22px}
-.logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,var(--a1),var(--a2));display:grid;place-items:center;box-shadow:0 6px 24px #7c3aed55}
-.logo svg{width:18px;height:18px;margin-left:3px}
+.mark{width:42px;height:42px;flex:none}
+.name svg{height:26px;display:block;margin-bottom:4px}
 h1{font-size:22px;margin:0;font-weight:800;letter-spacing:-.02em}
 .sub{color:var(--muted);font-size:13px}
 .spacer{flex:1}
@@ -1461,8 +1461,8 @@ dialog::backdrop{background:#000a}
 <body>
 <div class="wrap">
   <header>
-    <div class="logo"><svg viewBox="0 0 10 12"><path d="M0 0L10 6L0 12Z" fill="#fff"/></svg></div>
-    <div><h1>Crave Clipper</h1><div class="sub">Sitcom Crave's in-house clipper &middot; v{{VERSION}}</div></div>
+    <svg class="mark" viewBox="36 22 212 212" aria-hidden="true"><path fill="#e11d48" d="M38 46A22 22 0 0 1 71 26.9L92.1 39.1A38 38 0 0 0 152.9 83.8A26 26 0 0 0 201.4 102.2L213 109A22 22 0 0 1 213 147.1L71 229.1A22 22 0 0 1 38 210Z"/></svg>
+    <div><h1 class="name"><svg viewBox="0 -72 626 96" role="img" aria-label="Crave Clipper"><path fill="currentColor" d="M40.7 1.1Q32.6 1.1 25.7 -1.6Q18.8 -4.4 13.7 -9.3Q8.5 -14.3 5.7 -21Q2.8 -27.7 2.8 -35.5Q2.8 -43.4 5.7 -50Q8.5 -56.7 13.7 -61.6Q18.8 -66.5 25.6 -69.3Q32.5 -72.1 40.5 -72.1Q48.9 -72.1 55.6 -69.5Q62.3 -66.8 67.4 -62.1L55.4 -50.1Q52.9 -52.9 49.2 -54.5Q45.5 -56.1 40.5 -56.1Q36.2 -56.1 32.6 -54.7Q29.1 -53.3 26.5 -50.5Q23.9 -47.8 22.4 -44Q21 -40.2 21 -35.5Q21 -30.8 22.4 -27Q23.9 -23.2 26.5 -20.4Q29.1 -17.7 32.6 -16.2Q36.2 -14.8 40.5 -14.8Q45.5 -14.8 49.3 -16.4Q53.1 -17.9 55.8 -20.8L67.8 -8.8Q62.6 -4.1 56 -1.5Q49.5 1.1 40.7 1.1ZM72.3 0V-48.9H89.7V0ZM89.7 -26.6 81.9 -33.2Q84.8 -41.5 89.6 -45.7Q94.4 -49.9 102.1 -49.9Q105.6 -49.9 108.2 -49Q110.7 -48.1 112.5 -46.2L102.4 -32.7Q101.6 -33.6 100.2 -34.1Q98.7 -34.7 96.9 -34.7Q93.5 -34.7 91.6 -32.6Q89.7 -30.6 89.7 -26.6ZM136 1Q129.2 1 123.9 -2.3Q118.6 -5.6 115.6 -11.3Q112.6 -17.1 112.6 -24.4Q112.6 -31.8 115.6 -37.6Q118.6 -43.4 123.9 -46.6Q129.2 -49.9 136 -49.9Q140.6 -49.9 144.4 -48.2Q148.2 -46.6 150.7 -43.6Q153.1 -40.6 153.6 -36.8V-12.2Q153.1 -8.3 150.7 -5.3Q148.2 -2.4 144.4 -0.7Q140.6 1 136 1ZM139.7 -14.5Q144 -14.5 146.7 -17.3Q149.3 -20.1 149.3 -24.5Q149.3 -27.4 148.1 -29.6Q146.9 -31.8 144.8 -33.1Q142.6 -34.4 139.8 -34.4Q137 -34.4 134.8 -33.1Q132.7 -31.8 131.4 -29.6Q130.2 -27.3 130.2 -24.5Q130.2 -21.6 131.4 -19.4Q132.6 -17.1 134.8 -15.8Q137 -14.5 139.7 -14.5ZM148.6 0V-13.1L151.1 -25.1L148.6 -36.9V-48.9H165.7V0ZM188.6 0 168.7 -48.9H187.3L200 -7.7H192.9L205.5 -48.9H223.9L204 0ZM251.6 1.1Q243.4 1.1 237.1 -2.1Q230.8 -5.4 227.2 -11.2Q223.6 -17 223.6 -24.5Q223.6 -31.9 227.1 -37.6Q230.6 -43.4 236.7 -46.8Q242.7 -50.1 250.3 -50.1Q257.7 -50.1 263.4 -47Q269.2 -43.8 272.4 -38.2Q275.7 -32.7 275.7 -25.6Q275.7 -24.1 275.6 -22.6Q275.4 -21 274.9 -19L231.8 -18.8V-30L268 -30.3L260.2 -25.4Q260.1 -29.5 259 -32.1Q257.9 -34.8 255.8 -36.2Q253.7 -37.6 250.5 -37.6Q247.2 -37.6 244.8 -36Q242.4 -34.4 241.1 -31.5Q239.8 -28.6 239.8 -24.5Q239.8 -20.3 241.2 -17.4Q242.6 -14.4 245.2 -12.9Q247.8 -11.4 251.6 -11.4Q255.2 -11.4 257.9 -12.6Q260.7 -13.8 262.9 -16.3L272 -7.2Q268.4 -3.1 263.2 -1Q258.1 1.1 251.6 1.1ZM332.4 1.1Q324.3 1.1 317.4 -1.6Q310.5 -4.4 305.4 -9.3Q300.2 -14.3 297.4 -21Q294.5 -27.7 294.5 -35.5Q294.5 -43.4 297.4 -50Q300.2 -56.7 305.4 -61.6Q310.5 -66.5 317.4 -69.3Q324.2 -72.1 332.2 -72.1Q340.6 -72.1 347.3 -69.5Q354 -66.8 359.1 -62.1L347.1 -50.1Q344.6 -52.9 340.9 -54.5Q337.2 -56.1 332.2 -56.1Q327.9 -56.1 324.4 -54.7Q320.8 -53.3 318.2 -50.5Q315.6 -47.8 314.1 -44Q312.7 -40.2 312.7 -35.5Q312.7 -30.8 314.1 -27Q315.6 -23.2 318.2 -20.4Q320.8 -17.7 324.4 -16.2Q327.9 -14.8 332.2 -14.8Q337.2 -14.8 341 -16.4Q344.8 -17.9 347.5 -20.8L359.5 -8.8Q354.3 -4.1 347.8 -1.5Q341.2 1.1 332.4 1.1ZM364 0V-72.9H381.4V0ZM389.5 0V-48.9H407V0ZM398.2 -54.6Q394.3 -54.6 391.7 -57.2Q389.1 -59.9 389.1 -63.9Q389.1 -67.8 391.7 -70.5Q394.3 -73.2 398.2 -73.2Q402.3 -73.2 404.9 -70.5Q407.4 -67.8 407.4 -63.9Q407.4 -59.9 404.9 -57.2Q402.3 -54.6 398.2 -54.6ZM444.2 1Q439.5 1 435.5 -0.7Q431.5 -2.4 428.9 -5.3Q426.3 -8.3 425.7 -12.2V-36Q426.3 -39.9 428.9 -43Q431.6 -46.2 435.6 -48Q439.5 -49.9 444.2 -49.9Q451.3 -49.9 456.7 -46.6Q462.1 -43.4 465.1 -37.6Q468.2 -31.8 468.2 -24.4Q468.2 -17.1 465.1 -11.3Q462.1 -5.6 456.7 -2.3Q451.3 1 444.2 1ZM415.1 20.7V-48.9H432.5V-36.6L429.6 -24.8L432.1 -12.9V20.7ZM440.9 -14.5Q443.8 -14.5 446 -15.8Q448.2 -17.1 449.4 -19.4Q450.6 -21.6 450.6 -24.5Q450.6 -27.4 449.4 -29.6Q448.2 -31.8 446 -33.1Q443.8 -34.4 441 -34.4Q438.3 -34.4 436.1 -33.1Q433.9 -31.9 432.7 -29.6Q431.5 -27.4 431.5 -24.5Q431.5 -21.6 432.7 -19.4Q433.9 -17.1 436.1 -15.8Q438.2 -14.5 440.9 -14.5ZM502.5 1Q497.8 1 493.8 -0.7Q489.8 -2.4 487.2 -5.3Q484.6 -8.3 484 -12.2V-36Q484.6 -39.9 487.2 -43Q489.9 -46.2 493.9 -48Q497.8 -49.9 502.5 -49.9Q509.6 -49.9 515 -46.6Q520.4 -43.4 523.5 -37.6Q526.5 -31.8 526.5 -24.4Q526.5 -17.1 523.5 -11.3Q520.4 -5.6 515 -2.3Q509.6 1 502.5 1ZM473.4 20.7V-48.9H490.8V-36.6L487.9 -24.8L490.4 -12.9V20.7ZM499.2 -14.5Q502.1 -14.5 504.3 -15.8Q506.5 -17.1 507.7 -19.4Q508.9 -21.6 508.9 -24.5Q508.9 -27.4 507.7 -29.6Q506.5 -31.8 504.3 -33.1Q502.1 -34.4 499.3 -34.4Q496.6 -34.4 494.4 -33.1Q492.2 -31.9 491 -29.6Q489.8 -27.4 489.8 -24.5Q489.8 -21.6 491 -19.4Q492.2 -17.1 494.4 -15.8Q496.5 -14.5 499.2 -14.5ZM556.4 1.1Q548.2 1.1 541.9 -2.1Q535.6 -5.4 532 -11.2Q528.4 -17 528.4 -24.5Q528.4 -31.9 531.9 -37.6Q535.4 -43.4 541.5 -46.8Q547.5 -50.1 555.1 -50.1Q562.5 -50.1 568.2 -47Q574 -43.8 577.2 -38.2Q580.5 -32.7 580.5 -25.6Q580.5 -24.1 580.4 -22.6Q580.2 -21 579.7 -19L536.6 -18.8V-30L572.8 -30.3L565 -25.4Q564.9 -29.5 563.8 -32.1Q562.7 -34.8 560.6 -36.2Q558.5 -37.6 555.3 -37.6Q552 -37.6 549.6 -36Q547.2 -34.4 545.9 -31.5Q544.6 -28.6 544.6 -24.5Q544.6 -20.3 546 -17.4Q547.4 -14.4 550 -12.9Q552.6 -11.4 556.4 -11.4Q560 -11.4 562.8 -12.6Q565.5 -13.8 567.7 -16.3L576.8 -7.2Q573.2 -3.1 568 -1Q562.9 1.1 556.4 1.1ZM585.1 0V-48.9H602.5V0ZM602.5 -26.6 594.7 -33.2Q597.6 -41.5 602.4 -45.7Q607.2 -49.9 614.9 -49.9Q618.4 -49.9 621 -49Q623.5 -48.1 625.3 -46.2L615.2 -32.7Q614.4 -33.6 613 -34.1Q611.5 -34.7 609.7 -34.7Q606.3 -34.7 604.4 -32.6Q602.5 -30.6 602.5 -26.6Z"/></svg></h1><div class="sub">Sitcom Crave's in-house clipper &middot; v{{VERSION}}</div></div>
     <div class="spacer"></div>
     <span class="hint" id="remote" style="margin-right:6px"></span>
     <a class="btn" id="webLink" href="#" target="_blank" rel="noopener" hidden>Web app</a>
@@ -1847,20 +1847,24 @@ function Pump-Http {
 }
 
 # ---------------------------------------------------------------- launcher + startup (no console window)
+# The logo: a play button with a bite out of it (the same shape as the web page's tab icon).
 function New-AppIcon {
-    $bmp = New-Object System.Drawing.Bitmap 64, 64
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = 'AntiAlias'
-    $g.Clear([System.Drawing.Color]::Transparent)
-    $r = 16; $gp = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $gp.AddArc(2, 2, $r * 2, $r * 2, 180, 90); $gp.AddArc(62 - $r * 2, 2, $r * 2, $r * 2, 270, 90)
-    $gp.AddArc(62 - $r * 2, 62 - $r * 2, $r * 2, $r * 2, 0, 90); $gp.AddArc(2, 62 - $r * 2, $r * 2, $r * 2, 90, 90); $gp.CloseFigure()
-    $br = New-Object System.Drawing.Drawing2D.LinearGradientBrush((New-Object System.Drawing.Rectangle 0, 0, 64, 64), [System.Drawing.Color]::FromArgb(255, 255, 77, 109), [System.Drawing.Color]::FromArgb(255, 124, 58, 237), 45)
-    $g.FillPath($br, $gp)
-    $pts = [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF 25, 18), (New-Object System.Drawing.PointF 25, 46), (New-Object System.Drawing.PointF 47, 32))
-    $g.FillPolygon([System.Drawing.Brushes]::White, $pts)
-    $g.Dispose()
-    return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    try {
+        $bmp = New-Object System.Drawing.Bitmap 64, 64
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.SmoothingMode = 'AntiAlias'
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $gp = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $gp.AddArc([single]5.05, [single]2.81, [single]12.35, [single]12.35, [single]180, [single]120)
+        $gp.AddArc([single]44.92, [single]25.82, [single]12.35, [single]12.35, [single]300, [single]120)
+        $gp.AddArc([single]5.05, [single]48.84, [single]12.35, [single]12.35, [single]60, [single]120)
+        $gp.CloseFigure()
+        $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 225, 29, 72))), $gp)
+        $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
+        $g.FillEllipse([System.Drawing.Brushes]::Transparent, [single]24.73, [single]2.48, [single]24.70, [single]24.70)
+        $g.Dispose()
+        return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    } catch { return [System.Drawing.SystemIcons]::Application }
 }
 $icon = New-AppIcon
 
