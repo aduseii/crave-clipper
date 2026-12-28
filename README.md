@@ -51,29 +51,30 @@ the tray menu's **PC settings** opens the local page.
 ## The timeline
 The timeline (web app) shows the video as frames, to pick exact scenes. It needs version 1.6.0 or newer on the
 PC. If Crave Clipper isn't running there, the page waits and loads the timeline once it is.
-- The top strip is the whole video. Drag the white box to a part (up to 10 minutes) and press **Show this
-  part** (videos under 10 minutes load whole). With Start and End filled in, it opens there by itself.
+- The top strip is the whole video. Click it, or drag the white box, to go to another part (up to 10 minutes);
+  it loads by itself. Videos under 10 minutes load whole. With Start and End filled in, it opens there.
 - The timeline below it shows that part's frames and sound. Yellow lines mark where the picture cuts to a
-  new shot. Zoom with the slider or Ctrl + scroll.
-- Under it are the clip's exact first and last frames. **Play the start** plays the first 3 seconds and goes
-  back to the first frame; **Play the end** plays the last 3 seconds and stops on the last frame. **-1 frame**
-  and **+1 frame** move that end. With several scenes, this is for the selected one.
-- **Add a scene** makes a scene from the shot under the playhead. Drag its edges, or use **Start here**
-  and **End here**. To cut out a middle, **Split** before and after it and remove that piece.
+  new shot. Zoom with Ctrl + scroll, + and -, or the slider under **...**.
+- **Start** and **End**, next to the picture, show the clip's exact first and last frames. Click one to play just
+  that end (3 seconds). In the time boxes, the up and down arrow keys move that end one frame. With several
+  scenes, this is for the selected one.
+- The **...** button under the picture holds the rest: split, add or remove a scene, undo, one frame back or
+  forward, previous or next shot, zoom.
+- **Add a scene here** makes a scene from the shot under the playhead. Drag its edges, or use **Start here**
+  and **End here**. To cut out a middle, **Split here** before and after it and remove that piece.
 - Scenes play in the order of the list (up to 12). They can come from different parts of the video.
 - 4:5 and 9:16 framing is per scene: **Fit**, or **Fill** with the crop moved left or right.
 - **Play the clip** shows the joined clip with its framing before you press **Clip it**.
-- Under the picture: play/pause, back and forward 5 seconds, a seek bar for the loaded part, sound and full
-  screen. Clicking the picture also plays and pauses.
+- Under the picture: play/pause, a seek bar for the loaded part, sound and full screen. Clicking the picture also plays and pauses.
 - Keys: Space play and pause, J/L back and forward 5 seconds, arrows one frame (Shift: one second), up/down previous/next shot, A add shot, I/O start
-  and end, [ and ] play the start and the end, S split, Delete remove, Ctrl+Z undo.
+  and end, [ and ] play the start and the end, S split, + and - zoom, Delete remove, Ctrl+Z undo.
 - For other AIs: the page is `docs/timeline.js`. The PC supplies the pictures (`Start-Prep`, `Update-Preps`)
   and cuts scene jobs in `Start-SceneClip`. Jobs from any source can carry scenes in place of `start` and
   `end`: `"scenes":[{"start":"17:20","end":"17:41","mode":"crop","x":0.4},{"start":"18:02","end":"18:20"}]`
   (`x` is the middle of the crop, 0 = left, 1 = right). 
 
 ## Videos already on your PC
-- **Choose a video on this PC** (or drop a file anywhere on the page) opens a saved video straight away. The browser
+- **Choose from this PC** (or drop a file anywhere on the page) opens a saved video straight away. The browser
   plays the file itself, so there's no download and no preview to render. Meanwhile the PC looks the file up by name
   and size, so it can cut from it, and adds the shot changes and the sound wave. Needs 1.8.0 on the PC. The button is
   hidden on phones. Files a browser can't play (some HEVC, MKV and AVI) still get a small preview made by the PC.
@@ -92,8 +93,7 @@ PC. If Crave Clipper isn't running there, the page waits and loads the timeline 
   and local page alike). Settings: `UseLocal`, `LocalDirs`.
 
 ## Thumbnails
-- Under **Thumbnail and quality**, type a time or press **Use this moment**. On the timeline, **Use frame as
-  thumbnail** takes the frame you're on.
+- Under **Thumbnail and quality**, type a time or press **Use this moment** for the frame you're on.
 - The thumbnail can be any moment in the video, not only inside the clip.
 - It saves a JPG for each chosen format (`Name thumb.jpg`, `Name thumb 4x5.jpg`…), framed the same way as the clip.
 - Tick **Thumbnail only** to grab just the image.
