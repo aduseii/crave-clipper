@@ -35,7 +35,10 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
 label,.label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin:0 0 6px}
 input[type=text],input[type=password],select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:11px 12px;font-size:16px;font-weight:500}
 input::placeholder{color:#6f687e}
-#url{padding:14px 16px}
+#url{padding:14px 16px;flex:1;min-width:0}
+.source{display:flex;gap:8px}.source .btn{flex:none}
+body.drop{outline:3px dashed #fb7185;outline-offset:-10px}
+@media(max-width:600px){.source{flex-wrap:wrap}.source .btn{width:100%}#url{flex-basis:100%}}
 .field{margin-top:16px}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .chips{display:flex;gap:8px;flex-wrap:wrap}
@@ -183,7 +186,12 @@ input[type=range]{accent-color:#a78bfa}
 
   <div id="pcBanner" class="banner" hidden></div>
 
-  <input type="text" id="url" aria-label="Video link" placeholder="Paste a YouTube link, or a video on your PC (C:\...\video.mp4)" autocomplete="off">
+  <div class="source">
+    <input type="text" id="url" aria-label="Video link" placeholder="Paste a YouTube link" autocomplete="off">
+    <button class="btn" id="pick" title="Use a video saved on this PC. You can also drop one anywhere on the page.">Choose a video on this PC</button>
+    <input type="file" id="pickInput" accept="video/*,.mkv,.avi,.mov,.m4v" hidden>
+  </div>
+  <div class="err" id="pickErr" role="alert"></div>
 
   <main class="work" id="work" hidden>
     <section class="card" aria-label="Video">
@@ -295,7 +303,7 @@ input[type=range]{accent-color:#a78bfa}
           <button class="btn small" id="tlThumb">Use frame as thumbnail</button>
         </div>
         <div id="tlScenesBox" hidden class="field"><span class="label">Scenes, in playing order. <span id="tlTotal"></span></span><div id="tlList"></div></div>
-        <div class="hint">Drag the red edges to set the clip. This picture is a small copy; the clip is cut from the full-quality video. To take out a middle part, Split before and after it, then remove that piece.</div>
+        <div class="hint">Drag the red edges to set the clip. The clip is always cut from the full-quality video. To take out a middle part, Split before and after it, then remove that piece.</div>
       </div>
       <div id="tlVideos" aria-hidden="true"></div>
     </section>
@@ -320,7 +328,7 @@ input[type=range]{accent-color:#a78bfa}
     <button class="btn" id="sClose">Close</button>
   </div>
 </dialog>
-<script src="timeline.js?v=1.7.4"></script>
-<script src="app.js?v=1.7.4"></script>
+<script src="timeline.js?v=1.8.0"></script>
+<script src="app.js?v=1.8.0"></script>
 </body>
 </html>
