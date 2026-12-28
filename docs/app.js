@@ -10,10 +10,11 @@
 //   cc:queue     ids waiting for the PC (RPUSH/LPOP)  cc:worker PC heartbeat JSON
 //   cc:actions   requests for the PC (RPUSH/LPOP): {req, id, action: 'send'|'drive', file, names}
 //               and for the timeline (timeline.js): {req, id, action: 'board'|'part', url|file, start, end}
+//               and for a video picked on this PC: {action: 'find', name, size} and {action: 'marks', file, start, end}
 //   cc:send:<req> {status: sending|ready|done|error, done, chunks, size, name, error}
 //   cc:file:<req>:<n> base64 piece n of the file
 const DB_URL = 'https://careful-flounder-197339.upstash.io';
-const VERSION = '1.7.4';
+const VERSION = '1.8.0';
 const PC_NEEDS = '1.4.0';   // Download, Save to Drive and quality need this on the PC
 const older = (a, b) => { a = String(a || '0').split('.').map(Number); b = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
 const OLD_PC = 'Your PC is running an older Crave Clipper, so it can\'t do this yet. On the PC, right-click the Crave Clipper tray icon and choose Check for updates (or close and reopen it).';
@@ -116,14 +117,37 @@ function preview(force) {
 const playerTime = () => { try { if (playerVid && player.getCurrentTime) return player.getCurrentTime(); } catch (e) { } $('#err').textContent = 'The video is still loading. Try again in a moment.'; return null; };
 // A link is all it takes: the preview and the timeline open by themselves.
 let openTimer;
-const videoKey = () => { const u = $('#url').value.trim().replace(/^"|"$/g, ''); return vid(u) || (/^([A-Za-z]:\\|\\\\).+\.\w{2,4}$/.test(u) || /^https?:\/\/[^\s/]+\/\S+/.test(u) ? u : ''); };
+const videoKey = () => { if (pickedNow()) return picked.key; const u = $('#url').value.trim().replace(/^"|"$/g, ''); return vid(u) || (/^([A-Za-z]:\\|\\\\).+\.\w{2,4}$/.test(u) || /^https?:\/\/[^\s/]+\/\S+/.test(u) ? u : ''); };
 function openVideo(scenes) {
   clearTimeout(openTimer);
   const key = videoKey();
   $('#work').hidden = !key; if (!key) { TL.close(); return; }
   preview(false);
-  if (scenes || key !== TL.key) TL.open(scenes);
+  if (scenes || key !== TL.key) { if (pickedNow()) TL.openFile(picked, scenes); else TL.open(scenes); }
 }
+// A video saved on this PC: the page plays the file itself, so there's no download and no preview to wait for.
+// The link box shows its name, then its full path once the PC has found it.
+let picked = null;
+const pickedNow = () => !!picked && $('#url').value === picked.text;
+function pickFile(file) {
+  if (!file) return;
+  $('#err').textContent = '';
+  if (!/^video\//.test(file.type) && !/\.(mp4|mkv|webm|mov|m4v|avi)$/i.test(file.name)) { $('#pickErr').textContent = 'That isn\'t a video file.'; return; }
+  $('#pickErr').textContent = '';
+  TL.close();
+  if (picked) URL.revokeObjectURL(picked.url);
+  const f = picked = { key: 'pc:' + file.name + ':' + file.size + ':' + file.lastModified, file, url: URL.createObjectURL(file), path: '', problem: '', text: file.name, onFound: () => { const now = picked === f && pickedNow(); f.text = f.path; if (now) { $('#url').value = f.path; $('#err').textContent = ''; } } };
+  $('#url').value = f.text;
+  for (const i of ['#start', '#end', '#thumb', '#name']) $(i).value = '';
+  openVideo();
+}
+$('#pick').hidden = matchMedia('(pointer: coarse)').matches;     // a phone would offer its own videos, which the PC doesn't have
+$('#pick').onclick = () => $('#pickInput').click();
+$('#pickInput').onchange = e => { pickFile(e.target.files[0]); e.target.value = ''; };
+const dragsFile = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+addEventListener('dragover', e => { if (dragsFile(e)) { e.preventDefault(); document.body.classList.add('drop'); } });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
+addEventListener('drop', e => { document.body.classList.remove('drop'); if (dragsFile(e)) { e.preventDefault(); if (!$('#app').hidden) pickFile(e.dataTransfer.files[0]); } });
 $('#url').addEventListener('input', () => { clearTimeout(openTimer); openTimer = setTimeout(openVideo, 600); });
 $('#url').addEventListener('keydown', e => { if (e.key === 'Enter') openVideo(); });
 $('#thumbNow').onclick = () => {
@@ -158,7 +182,10 @@ function makeJob(d) {
 async function submit() {
   $('#err').textContent = '';
   let j;
-  try { j = makeJob({ url: $('#url').value, start: $('#start').value, end: $('#end').value, thumb: $('#thumb').value.trim(), thumbOnly: $('#thumbOnly').checked, name: $('#name').value, formats: [...fmts], mode, quality, ...TL.forJob() }); }
+  try {
+    if (pickedNow() && !picked.path) throw new Error(picked.problem || (pcOnline() ? 'Your PC is still finding this video. Try again in a few seconds.' : 'Open Crave Clipper on your PC, from the Start menu, so it can cut this video.'));
+    j = makeJob({ url: $('#url').value, start: $('#start').value, end: $('#end').value, thumb: $('#thumb').value.trim(), thumbOnly: $('#thumbOnly').checked, name: $('#name').value, formats: [...fmts], mode, quality, ...TL.forJob() });
+  }
   catch (x) { $('#err').textContent = x.message; return; }
   $('#go').disabled = true;
   try {
