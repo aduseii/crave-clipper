@@ -13,7 +13,7 @@
 //   cc:send:<req> {status: sending|ready|done|error, done, chunks, size, name, error}
 //   cc:file:<req>:<n> base64 piece n of the file
 const DB_URL = 'https://careful-flounder-197339.upstash.io';
-const VERSION = '1.7.3';
+const VERSION = '1.7.4';
 const PC_NEEDS = '1.4.0';   // Download, Save to Drive and quality need this on the PC
 const older = (a, b) => { a = String(a || '0').split('.').map(Number); b = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
 const OLD_PC = 'Your PC is running an older Crave Clipper, so it can\'t do this yet. On the PC, right-click the Crave Clipper tray icon and choose Check for updates (or close and reopen it).';

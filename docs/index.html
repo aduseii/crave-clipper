@@ -123,6 +123,20 @@ dialog::backdrop{background:#000a}
 .tlscene i[data-edge=start]{left:0;border-radius:6px 0 0 6px}.tlscene i[data-edge=end]{right:0;border-radius:0 6px 6px 0}
 #tlHead{position:absolute;top:0;bottom:0;left:-1px;width:2px;background:#fff;pointer-events:none;box-shadow:0 0 0 1px #0006}
 #tlHead::before{content:"";position:absolute;left:-5px;top:0;border:6px solid transparent;border-top-color:#fff}
+#pcBar{margin-top:8px}
+#pcSeek{width:100%;display:block;margin:0;height:20px;cursor:pointer;accent-color:var(--accent)}
+.pcrow{display:flex;align-items:center;gap:4px;margin-top:2px}
+.pcrow button{height:40px;min-width:44px;padding:0 8px;border:0;border-radius:10px;background:none;color:var(--text);font-size:14px;font-weight:700;cursor:pointer;display:grid;place-items:center}
+.pcrow button:hover{background:var(--panel2)}
+.pcrow svg{width:22px;height:22px;fill:currentColor}
+.pcrow .pcplay{background:var(--panel2)}
+.pcrow .is,.pcrow .on .ip,.pcrow .off .ip{display:none}.pcrow .on .is,.pcrow .off .is{display:block}
+#pcTime{margin-left:8px;font-size:14px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+#pcVol{width:84px}
+#tlPicture:fullscreen{background:#000;display:flex;flex-direction:column;padding:12px}
+#tlPicture:fullscreen #tlStageBox{flex:1;min-height:0;aspect-ratio:auto;border-radius:0}
+#tlPicture:fullscreen #tlStage{object-fit:contain;width:100%}
+@media(pointer:coarse){#pcVol{display:none}}
 #tlEdges{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
 .tledge{display:flex;gap:14px;align-items:center;min-width:0;border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--bg)}
 .tledge.on{border-color:#ff4d6d}
@@ -174,7 +188,20 @@ input[type=range]{accent-color:#a78bfa}
   <main class="work" id="work" hidden>
     <section class="card" aria-label="Video">
       <div class="preview" id="preview"><div id="pvMsg">The picture shows here once your PC has loaded the video.</div><div id="player" hidden></div></div>
-      <div id="tlStageBox" hidden><canvas id="tlStage"></canvas></div>
+      <div id="tlPicture"><div id="tlStageBox" hidden><canvas id="tlStage"></canvas></div>
+      <div id="pcBar" data-tl hidden>
+        <input type="range" id="pcSeek" min="0" max="100" step="0.01" value="0" aria-label="Position">
+        <div class="pcrow">
+          <button id="pcBack" aria-label="Back 5 seconds" title="Back 5 seconds (J)">&minus;5s</button>
+          <button id="pcPlay" class="pcplay" aria-label="Play" title="Play or pause (Space)"><svg class="ip" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg><svg class="is" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
+          <button id="pcFwd" aria-label="Forward 5 seconds" title="Forward 5 seconds (L)">+5s</button>
+          <span id="pcTime"></span>
+          <span class="spacer"></span>
+          <button id="pcMute" aria-label="Mute" title="Sound on or off"><svg class="ip" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9zM15 8.5v7a4 4 0 0 0 0-7z"/></svg><svg class="is" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9zM21 9.4 19.6 8 17.5 10.1 15.4 8 14 9.4 16.1 11.5 14 13.6 15.4 15 17.5 12.9 19.6 15 21 13.6 18.9 11.5z"/></svg></button>
+          <input type="range" id="pcVol" min="0" max="100" value="100" aria-label="Volume">
+          <button id="pcFull" aria-label="Full screen" title="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z"/></svg></button>
+        </div>
+      </div></div>
       <div class="tlbar">
         <button class="btn small" id="tlIn" title="Make the clip start at this moment (I)">Start here</button>
         <button class="btn small" id="tlOut" title="Make the clip end at this moment (O)">End here</button>
@@ -253,7 +280,7 @@ input[type=range]{accent-color:#a78bfa}
           </div>
         </div>
         <div class="tlbar">
-          <button class="btn small" id="tlPlay" title="Space">Play</button>
+          <button class="btn small" id="tlPlay" title="Play or pause (Space)">Play</button>
           <button class="btn small" id="tlBack" title="One frame back (left arrow)">&minus;1 frame</button>
           <button class="btn small" id="tlFwd" title="One frame forward (right arrow)">+1 frame</button>
           <button class="btn small" id="tlPrev" title="Previous shot (up arrow)">Previous shot</button>
@@ -293,7 +320,7 @@ input[type=range]{accent-color:#a78bfa}
     <button class="btn" id="sClose">Close</button>
   </div>
 </dialog>
-<script src="timeline.js?v=1.7.3"></script>
-<script src="app.js?v=1.7.3"></script>
+<script src="timeline.js?v=1.7.4"></script>
+<script src="app.js?v=1.7.4"></script>
 </body>
 </html>

@@ -15,7 +15,7 @@ const TL = (() => {
   let win = { a: 0, b: 180 };                        // the part marked on the overview
   let scenes = [], sel = null, undo = [], nextId = 1;
   let waiting = false;                               // the PC isn't there yet; app.js checks on it more often
-  let t = 0, playing = false, raf = 0, result = null, check = null, view = '16x9', pps = 10;   // pps = timeline pixels per second
+  let t = 0, playing = false, raf = 0, volume = 1, muted = false, result = null, check = null, view = '16x9', pps = 10;   // pps = timeline pixels per second
 
   // ---------------------------------------------------------------- times
   function exact(s) {
@@ -99,6 +99,8 @@ const TL = (() => {
 
   // The timeline's own picture takes the YouTube player's place once it's loaded.
   function showStage() {
+    // focus left in the hidden YouTube player would swallow every key
+    if (part && document.activeElement && document.activeElement.tagName === 'IFRAME') document.activeElement.blur();
     q('#tlEdit').hidden = !part; q('#tlStageBox').hidden = !part; q('#preview').hidden = !!part; q('#tlStat').classList.toggle('big', !part);
     document.querySelectorAll('[data-tl]').forEach(e => { e.hidden = !part; });
     if (part) { try { if (player && player.pauseVideo) player.pauseVideo(); } catch (e) { } }
@@ -125,7 +127,7 @@ const TL = (() => {
       const blob = await fetchFile(req, v, (x, y) => { if (my === gen) say(what + 'loading ' + Math.round(100 * x / y) + '%'); });
       if (my !== gen) return;
       const p = { start: +v.start, end: +v.end, fps: +v.fps || 30, cuts: arr(v.cuts).map(Number), src: URL.createObjectURL(blob), tiles: new Map(), edges: new Map(), wave: null };
-      p.video = mkVideo(p.src, false); p.grab = mkVideo(p.src, true);
+      p.video = mkVideo(p.src, muted); p.video.volume = volume; p.grab = mkVideo(p.src, true);
       await new Promise((ok, no) => { p.video.onloadeddata = ok; p.video.onerror = () => no(new Error('This browser couldn\'t open the preview. Try Chrome, Edge or Safari.')); setTimeout(ok, 8000); });
       if (my !== gen) { p.video.remove(); p.grab.remove(); URL.revokeObjectURL(p.src); return; }
       p.end = Math.min(p.end, p.start + (p.video.duration || p.end - p.start));
@@ -227,7 +229,7 @@ const TL = (() => {
     v.currentTime = t - part.start + frame() * .5;        // the middle of a frame, so it never lands on its neighbour
     playhead(); drawStage();
   }
-  function stop() { playing = false; result = null; check = null; cancelAnimationFrame(raf); parts.forEach(p => p.video.pause()); playIcon(); }
+  function stop() { if (check) queueDraw(); playing = false; result = null; check = null; cancelAnimationFrame(raf); parts.forEach(p => p.video.pause()); playIcon(); }
   function start(i) {
     if (!part) return;
     playing = true; result = i == null ? null : i;
@@ -259,8 +261,21 @@ const TL = (() => {
     }
     if (playing) run();
   }
+  // anything that's playing stops; otherwise play on from the white line
+  function toggle() {
+    if (part) { if (playing) stop(); else start(); return; }
+    try { player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo(); } catch (e) { }   // the YouTube player, until the timeline is ready
+  }
+  // moving around keeps an ordinary play going
+  function jumpTo(s) { if (!part) return; if (check || result != null) stop(); seek(s); reveal(t); }
+  function sound() {
+    parts.forEach(p => { p.video.volume = volume; p.video.muted = muted; });
+    const off = muted || !volume;
+    q('#pcMute').classList.toggle('off', off); q('#pcMute').setAttribute('aria-label', off ? 'Turn sound on' : 'Mute'); q('#pcVol').value = off ? 0 : volume * 100;
+  }
   function playIcon() {
-    q('#tlPlay').textContent = playing && result == null && !check ? 'Pause' : 'Play';
+    q('#pcPlay').classList.toggle('on', playing); q('#pcPlay').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    q('#tlPlay').textContent = playing ? 'Pause' : 'Play';
     q('#tlResult').textContent = playing && result != null ? 'Stop' : 'Play the clip';
     paintEdges();
   }
@@ -379,9 +394,12 @@ const TL = (() => {
     if (!part) return;
     q('#tlHead').style.transform = 'translateX(' + X(t) + 'px)';
     q('#tlTime').textContent = exact(Math.floor(t * 100 + .001) / 100);
+    const bar = q('#pcSeek'), len = part.end - part.start; bar.max = len; bar.value = t - part.start;
+    q('#pcTime').textContent = fmt(t) + ' / ' + fmt(part.end); bar.setAttribute('aria-valuetext', fmt(t));
     q('#tlFrame').textContent = 'frame ' + (frameNo(t) % Math.round(part.fps) + 1) + ' of ' + Math.round(part.fps);
   }
 
+  const isText = e => /^(SELECT|TEXTAREA)$/.test(e.tagName) || e.tagName === 'INPUT' && /^(text|password)$/.test(e.type);
   let wanted = [], grabbing = false;
   function drawStrip() {
     if (!part) return;
@@ -626,7 +644,18 @@ const TL = (() => {
   });
   q('#tlRetry').onclick = () => { if (board) { loadPart(); return; } const keep = scenes.map(pub); close(); open(keep.length ? keep : null); };
   q('#tlLoad').onclick = loadPart;
-  q('#tlPlay').onclick = () => { if (playing && result == null) stop(); else { stop(); start(); } };
+  q('#tlPlay').onclick = q('#pcPlay').onclick = toggle;
+  q('#tlStageBox').addEventListener('click', e => { if (!q('#tlStageBox').classList.contains('drag')) toggle(); });
+  q('#pcBack').onclick = () => jumpTo(t - 5); q('#pcFwd').onclick = () => jumpTo(t + 5);
+  q('#pcSeek').addEventListener('input', e => { if (part) jumpTo(part.start + +e.target.value); });
+  q('#pcMute').onclick = () => { if (muted || !volume) { muted = false; volume = volume || 1; } else muted = true; sound(); };
+  q('#pcVol').addEventListener('input', e => { volume = e.target.value / 100; muted = false; sound(); });
+  q('#pcFull').hidden = !document.fullscreenEnabled;
+  q('#pcFull').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : q('#tlPicture').requestFullscreen().catch(() => { }); };
+  // A clicked button keeps the focus, and Space would then press it again instead of playing. Let go of it.
+  // (Buttons reached with Tab keep theirs, so Space still presses those.)
+  q('#work').addEventListener('click', e => { const b = e.detail && e.target.closest('button,summary,label,input[type=checkbox]'); if (b && document.activeElement && !isText(document.activeElement)) document.activeElement.blur(); });
+  q('#work').addEventListener('pointerup', e => { if (e.target.type === 'range') setTimeout(() => e.target.blur()); });
   document.querySelectorAll('.tledge').forEach(el => {
     const w = el.dataset.which;
     el.querySelector('.edgeplay').onclick = () => checkEdge(w);
@@ -652,14 +681,16 @@ const TL = (() => {
   q('#url').addEventListener('input', () => { if (!isOpen) return; const raw = q('#url').value.trim().replace(/^"|"$/g, ''); if ((vid(raw) || raw) !== src.key) { close(); for (const i of ['#start', '#end', '#thumb']) q(i).value = ''; } });
   q('#thumbOnly').addEventListener('change', syncForm);
   document.addEventListener('keydown', e => {
-    if (!isOpen || !part || q('dialog[open]') || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range') return;
-    const k = e.key.toLowerCase();
+    if (!isOpen || q('dialog[open]')) return;
+    const k = e.key.toLowerCase(), box = q('#work').getBoundingClientRect(), inView = box.top < innerHeight && box.bottom > 0;
+    // Space plays and pauses, also from the time boxes, where a space is never typed
+    if (k === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && inView && (/^(start|end|thumb)$/.test(e.target.id) || e.target.type === 'range' || !/^(INPUT|SELECT|TEXTAREA|BUTTON|SUMMARY|A)$/.test(e.target.tagName))) { e.preventDefault(); if (!e.repeat) toggle(); return; }
+    if (!part || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range') return;
     if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); doUndo(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target.type === 'range' && k.startsWith('arrow')) return;
-    if (k === ' ' && e.target.tagName === 'BUTTON') return;                // space presses the focused button
-    const f = { ' ': q('#tlPlay').onclick, arrowleft: () => step(e.shiftKey ? -Math.round(part.fps) : -1), arrowright: () => step(e.shiftKey ? Math.round(part.fps) : 1), arrowup: () => jump(-1), arrowdown: () => jump(1), i: () => setEdge('start'), o: () => setEdge('end'), '[': () => checkEdge('start'), ']': () => checkEdge('end'), a: addShot, s: split, delete: () => sel && remove(sel), backspace: () => sel && remove(sel) }[k];
-    if (f && q('#tl').getBoundingClientRect().top < innerHeight && q('#tl').getBoundingClientRect().bottom > 0) { e.preventDefault(); f(); }
+    const f = { j: () => jumpTo(t - 5), l: () => jumpTo(t + 5), arrowleft: () => step(e.shiftKey ? -Math.round(part.fps) : -1), arrowright: () => step(e.shiftKey ? Math.round(part.fps) : 1), arrowup: () => jump(-1), arrowdown: () => jump(1), i: () => setEdge('start'), o: () => setEdge('end'), '[': () => checkEdge('start'), ']': () => checkEdge('end'), a: addShot, s: split, delete: () => sel && remove(sel), backspace: () => sel && remove(sel) }[k];
+    if (f && inView) { e.preventDefault(); f(); }
   });
   new ResizeObserver(() => { if (isOpen) { if (part) { pps = clamp(pps, fitPps(), maxPps()); layout(); paintStrip(); } drawOver(); } }).observe(q('#tl'));
 
