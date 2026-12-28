@@ -2,16 +2,19 @@
 // The YouTube player won't let a page read its frames, so the PC supplies the pictures (Start-Prep in
 // CraveClipper.ps1): a "board" of small frames for the whole video, and a small 360p copy of one "part"
 // (up to 10 minutes), which this page plays, scrubs, and draws its thumbnails and sound wave from.
+// A video picked with "Choose a video" (openFile) needs none of that: this page plays the file itself, and the
+// PC only looks up where it is, and sends its shot changes and sound (Start-Prep: 'find' and 'marks').
 // What you make is a list of scenes [{start, end, mode, x}] in playing order, in seconds of the full
 // video. The PC cuts the final clip from the full-quality video with the same times.
 const TL = (() => {
-  const PC_VERSION = '1.6.0', MAX_PART = 600, MAX_SCENES = 12, MIN_LEN = 0.2;
+  const PC_VERSION = '1.6.0', FILE_VERSION = '1.8.0', MAX_PART = 600, MAX_SCENES = 12, MIN_LEN = 0.2;
   const TILE_H = 58, RULER_H = 20, WAVE_H = 40, STRIP_H = RULER_H + TILE_H + WAVE_H;
   const q = s => document.querySelector(s);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
   let gen = 0, isOpen = false, src = null, board = null, boardImgs = [];
-  let parts = [], part = null, loading = null;       // part: {start, end, fps, cuts, video, tiles, wave}
+  let parts = [], part = null, loading = null;       // part: {start, end, off, fps, cuts, video, tiles, wave}; off = where the part starts inside its video file
+  let picked = null, lost = false;                   // the file from this PC that's open, and whether the PC failed to find it
   let win = { a: 0, b: 180 };                        // the part marked on the overview
   let scenes = [], sel = null, undo = [], nextId = 1;
   let waiting = false;                               // the PC isn't there yet; app.js checks on it more often
@@ -36,10 +39,10 @@ const TL = (() => {
 
   // ---------------------------------------------------------------- asking the PC
   // Not running yet is normal (it doesn't start with Windows), so wait for it instead of failing.
-  async function pcReady(my) {
+  async function pcReady(my, need = PC_VERSION, then = 'The timeline loads by itself') {
     const why = () => !state ? 'Connecting...'
-      : !pcOnline() ? 'Open Crave Clipper on your PC, from the Start menu. The timeline loads by itself once it\'s running.'
-      : older(state.worker.version, PC_VERSION) ? 'Your PC has an older Crave Clipper (' + state.worker.version + '). Right-click its tray icon and choose Check for updates. The timeline loads by itself after that.' : '';
+      : !pcOnline() ? 'Open Crave Clipper on your PC, from the Start menu. ' + then + ' once it\'s running.'
+      : older(state.worker.version, need) ? 'Your PC has an older Crave Clipper (' + state.worker.version + '). Right-click its tray icon and choose Check for updates. ' + then + ' after that.' : '';
     if (why()) { waiting = true; refresh(); }
     while (my === gen && why()) { say(why()); await sleep(1000); }
     if (my === gen) waiting = false;
@@ -64,6 +67,9 @@ const TL = (() => {
     const s = secs($('#start').value), e = secs($('#end').value);
     if (withScenes) setScenes(withScenes);
     else if (s != null && e != null && e > s && !$('#thumbOnly').checked) setScenes([{ start: s, end: e, mode, x: .5 }]);
+    await fromPc(my);
+  }
+  async function fromPc(my) {
     try {
       if (!await pcReady(my)) return;
       say('Asking your PC for the video...');
@@ -83,6 +89,100 @@ const TL = (() => {
       else say('Drag the white box to the part you want, then press Show this part.');
     } catch (x) { if (my === gen) { say(explain(x.message), true); q('#tlRetry').hidden = false; } }
   }
+
+  // ---------------------------------------------------------------- a video file on this PC
+  // f = {key, file, url, path, problem, onFound}. The page plays f.url (the file itself), so nothing is rendered or
+  // sent. Browsers don't tell a page where a file is, so the PC looks it up by name and size to cut from it.
+  async function openFile(f, withScenes) {
+    if (isOpen && src.key === f.key) { if (withScenes) setScenes(withScenes); return; }
+    close();
+    const my = ++gen, s = secs($('#start').value), e = secs($('#end').value);
+    isOpen = true; picked = f; src = { key: f.key, url: '', file: f.path || '' };
+    if (withScenes) setScenes(withScenes);
+    else if (s != null && e != null && e > s && !$('#thumbOnly').checked) setScenes([{ start: s, end: e, mode, x: .5 }]);
+    say('Opening the video...');
+    const v = mkVideo(f.url, true);
+    const plays = await new Promise(ok => { v.onloadeddata = () => ok(v.videoWidth > 0 && isFinite(v.duration)); v.onerror = () => ok(false); setTimeout(() => ok(false), 15000); });
+    if (my !== gen) { v.remove(); return; }
+    if (!plays) {
+      // some files (HEVC, MKV, AVI) don't play in browsers: the PC makes the small copy, as for YouTube
+      v.remove();
+      if (await locate(my, true) && my === gen) { picked = null; await fromPc(my); }
+      return;
+    }
+    f.fps = f.fps || await guessFps(v);
+    if (my !== gen) { v.remove(); return; }
+    board = { duration: v.duration, title: f.file.name.replace(/\.[^.]+$/, ''), cols: 8, rows: 5, step: v.duration / 40, w: 160, h: 90, sheets: [1] };
+    if (!$('#name').value) $('#name').placeholder = cleanName(board.title);
+    q('#tlOver').hidden = board.duration <= MAX_PART;
+    win = scenes[0] && scenes[0].start < board.duration ? windowFor(scenes[0]) : { a: 0, b: Math.min(board.duration, MAX_PART) };
+    say(''); drawOver(); loadPart();
+    overview(v, my);
+    if (f.path) parts.forEach(p => marks(p, my)); else locate(my);
+  }
+  async function locate(my, needed) {
+    const f = picked; lost = false; f.problem = ''; q('#tlRetry').hidden = true;
+    try {
+      if (!await pcReady(my, FILE_VERSION, needed ? 'The timeline loads by itself' : 'You can already pick your clip; it can be cut')) return false;
+      say('Finding this video on your PC...');
+      const { req, v } = await askPc('find', { name: f.file.name, size: f.file.size });
+      redis('DEL', 'cc:send:' + req).catch(() => { });
+      if (my !== gen) return false;
+      f.path = v.path; src.file = v.path; f.onFound(); say('');
+      // the PC's frame rate is exact; the one worked out here is close
+      if (+v.fps && f.fps && Math.abs(v.fps - f.fps) > .0005) {
+        f.fps = +v.fps;
+        parts.forEach(p => { p.fps = f.fps; p.start = p.off = Math.round(p.start * f.fps) / f.fps; p.tiles.clear(); p.edges.clear(); });
+        if (part && !playing) seek(t); paint();
+      }
+      parts.forEach(p => marks(p, my));
+      return true;
+    } catch (x) {
+      if (my === gen) { lost = true; f.problem = explain(x.message); say(f.problem, true); q('#tlRetry').hidden = false; }
+      return false;
+    }
+  }
+  // shot changes and sound for a part that's already on screen. It works without them, so a failure is quiet.
+  async function marks(p, my) {
+    if (p.marked) return; p.marked = true;
+    try {
+      const { req, v } = await askPc('marks', { start: p.start, end: p.end });
+      if (my !== gen) return;
+      p.cuts = arr(v.cuts).map(Number); queueDraw();
+      if (v.status === 'ready') wave(p, await fetchFile(req, v)); else redis('DEL', 'cc:send:' + req).catch(() => { });
+    } catch (e) { p.marked = false; }
+  }
+  // counts the frames shown in about a second of (silent) playing
+  async function guessFps(v) {
+    if (!v.requestVideoFrameCallback) return 30;
+    const at = [];
+    await new Promise(ok => {
+      const done = () => { clearTimeout(k); ok(); }, k = setTimeout(done, 2500);
+      const each = (n, m) => { at.push(m.mediaTime); if (at.length > 1 && m.mediaTime - at[0] >= 1) done(); else v.requestVideoFrameCallback(each); };
+      v.requestVideoFrameCallback(each); v.onended = done; v.play().catch(done);
+    });
+    v.pause();
+    const gaps = at.slice(1).map((x, i) => x - at[i]).filter(g => g > .004), one = gaps.length ? [...gaps].sort((a, b) => a - b)[gaps.length >> 2] : 0;
+    if (!one) return 30;
+    const fps = gaps.reduce((a, g) => a + Math.round(g / one), 0) / gaps.reduce((a, g) => a + g, 0);
+    const near = [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60].sort((a, b) => Math.abs(a - fps) - Math.abs(b - fps))[0];
+    return Math.abs(near - fps) < fps * .01 ? near : fps;
+  }
+  function seekTo(v, s) {
+    return new Promise(ok => { const done = () => { clearTimeout(k); v.removeEventListener('seeked', done); ok(); }, k = setTimeout(done, 1500); v.addEventListener('seeked', done); v.currentTime = s; });
+  }
+  // the strip of small frames for the whole video
+  async function overview(v, my) {
+    const cv = document.createElement('canvas'), g = cv.getContext('2d'); cv.width = 1280; cv.height = 450; boardImgs = [cv];
+    if (board.duration > MAX_PART) for (let i = 0; i < 40 && my === gen; i++) {
+      await seekTo(v, i * board.step);
+      if (my !== gen) break;
+      const k = Math.min(160 / v.videoWidth, 90 / v.videoHeight), w = v.videoWidth * k, h = v.videoHeight * k;
+      g.drawImage(v, i % 8 * 160 + (160 - w) / 2, Math.floor(i / 8) * 90 + (90 - h) / 2, w, h);
+      if (i % 4 === 3) drawOver();
+    }
+    v.remove();
+  }
   const currentPreview = () => { try { return playerVid === src.key ? player.getCurrentTime() || 0 : 0; } catch (e) { return 0; } };
   function windowFor(c) {
     const room = clamp((MAX_PART - (c.end - c.start)) / 2, 0, 20);
@@ -91,7 +191,8 @@ const TL = (() => {
   }
   function close() {
     gen++; stop();
-    parts.forEach(p => { p.video.remove(); p.grab.remove(); URL.revokeObjectURL(p.src); });
+    parts.forEach(p => { p.video.remove(); p.grab.remove(); if (!picked) URL.revokeObjectURL(p.src); });
+    q('#tlVideos').innerHTML = ''; picked = null; lost = false;
     parts = []; part = null; loading = null; board = null; boardImgs = []; scenes = []; sel = null; undo = []; isOpen = false; src = null; t = 0; waiting = false;
     q('#tlOver').hidden = true; q('#tlRetry').hidden = true; q('#name').placeholder = 'Denise Richards plane search'; q('#tlList').innerHTML = '';
     say(''); showStage(); syncForm();
@@ -116,6 +217,16 @@ const TL = (() => {
     if (loading || !board) return;
     const my = gen, a = Math.floor(win.a), b = Math.min(Math.ceil(win.b), board.duration, a + MAX_PART);
     loading = { a, b }; buttons(); q('#tlRetry').hidden = true;
+    if (picked) {
+      const f = picked, p = newPart({ start: Math.round(a * f.fps) / f.fps, end: b, fps: f.fps, src: f.url });
+      p.off = p.start;
+      if (p.video.readyState < 2) await new Promise(ok => { p.video.onloadeddata = ok; setTimeout(ok, 8000); });
+      await seekTo(p.video, p.off);
+      if (my !== gen) return;
+      showPart(p);
+      if (f.path) marks(p, my);
+      return;
+    }
     const what = 'Part ' + fmt(a) + ' to ' + fmt(b) + ': ';
     try {
       if (!await pcReady(my)) return;
@@ -126,17 +237,24 @@ const TL = (() => {
       });
       const blob = await fetchFile(req, v, (x, y) => { if (my === gen) say(what + 'loading ' + Math.round(100 * x / y) + '%'); });
       if (my !== gen) return;
-      const p = { start: +v.start, end: +v.end, fps: +v.fps || 30, cuts: arr(v.cuts).map(Number), src: URL.createObjectURL(blob), tiles: new Map(), edges: new Map(), wave: null };
-      p.video = mkVideo(p.src, muted); p.video.volume = volume; p.grab = mkVideo(p.src, true);
+      const p = newPart({ start: +v.start, end: +v.end, fps: +v.fps || 30, cuts: arr(v.cuts).map(Number), src: URL.createObjectURL(blob) });
       await new Promise((ok, no) => { p.video.onloadeddata = ok; p.video.onerror = () => no(new Error('This browser couldn\'t open the preview. Try Chrome, Edge or Safari.')); setTimeout(ok, 8000); });
       if (my !== gen) { p.video.remove(); p.grab.remove(); URL.revokeObjectURL(p.src); return; }
       p.end = Math.min(p.end, p.start + (p.video.duration || p.end - p.start));
-      for (const m of [p.video, p.grab]) m.addEventListener('seeked', drawStage);
-      parts.push(p); loading = null; say('');
-      const c = selected() || scenes[0];
-      usePart(p, c && c.start >= p.start && c.start < p.end ? c.start : p.start);
-      wave(p, blob); follow();
+      say(''); showPart(p); wave(p, blob);
     } catch (x) { if (my === gen) { loading = null; say(explain(x.message), true); buttons(); q('#tlRetry').hidden = false; } }
+  }
+  function newPart(o) {
+    const p = { off: 0, cuts: [], tiles: new Map(), edges: new Map(), wave: null, ...o };
+    p.video = mkVideo(p.src, muted); p.video.volume = volume; p.grab = mkVideo(p.src, true);
+    return p;
+  }
+  function showPart(p) {
+    for (const m of [p.video, p.grab]) m.addEventListener('seeked', drawStage);
+    parts.push(p); loading = null;
+    const c = selected() || scenes[0];
+    usePart(p, c && c.start >= p.start && c.start < p.end ? c.start : p.start);
+    follow();
   }
   function mkVideo(url, muted) {
     const v = document.createElement('video');
@@ -226,7 +344,7 @@ const TL = (() => {
   function seek(s, v = part && part.video) {
     if (!part) return;
     t = snapFrame(clamp(s, part.start, part.end - frame()));
-    v.currentTime = t - part.start + frame() * .5;        // the middle of a frame, so it never lands on its neighbour
+    v.currentTime = t - part.start + part.off + frame() * .5;        // the middle of a frame, so it never lands on its neighbour
     playhead(); drawStage();
   }
   function stop() { if (check) queueDraw(); playing = false; result = null; check = null; cancelAnimationFrame(raf); parts.forEach(p => p.video.pause()); playIcon(); }
@@ -252,11 +370,11 @@ const TL = (() => {
     if (!playing || !part) return;
     const v = part.video;
     if (!v.seeking) {
-      t = part.start + v.currentTime;
+      t = part.start + v.currentTime - part.off;
       if (check && (v.ended || t >= check.until - frame() * .5)) { const at = check.rest; stop(); seek(at); reveal(at); return; }
       if (result != null && t >= scenes[result].end - frame() * .5) {
         if (result + 1 < scenes.length) goScene(result + 1); else { const c = scenes[result]; stop(); seek(c.end - frame()); }
-      } else if (v.ended) stop();
+      } else if (v.ended || t >= part.end) stop();
       playhead(); reveal(t); drawStage(); if (check) edgeLive();
     }
     if (playing) run();
@@ -449,7 +567,7 @@ const TL = (() => {
     try {
       while ((wantedEdges.length || wanted.length) && part) {
         const p = part, big = wantedEdges.length > 0, key = big ? wantedEdges.shift() : wanted.shift(), kept = big ? p.edges : p.tiles; if (kept.has(key)) continue;
-        await new Promise(ok => { const done = () => { clearTimeout(k); p.grab.removeEventListener('seeked', done); ok(); }; const k = setTimeout(done, 1500); p.grab.addEventListener('seeked', done); p.grab.currentTime = Math.min((key + .5) / p.fps, (p.end - p.start) - .01); });
+        await new Promise(ok => { const done = () => { clearTimeout(k); p.grab.removeEventListener('seeked', done); ok(); }; const k = setTimeout(done, 1500); p.grab.addEventListener('seeked', done); p.grab.currentTime = p.off + Math.min((key + .5) / p.fps, (p.end - p.start) - .01); });
         if (p !== part) break;
         if (!p.grab.videoWidth || p.grab.readyState < 2) continue;
         const c = document.createElement('canvas'); c.height = big ? 200 : TILE_H * 1.5; c.width = Math.round(c.height * p.grab.videoWidth / p.grab.videoHeight);
@@ -491,7 +609,7 @@ const TL = (() => {
   }
   function boardFrame(g, s, x, y, w, h) {
     const per = board.cols * board.rows, i = Math.floor(clamp(s, 0, board.duration - .01) / board.step), im = boardImgs[Math.floor(i / per)];
-    if (!im || !im.complete || !im.naturalWidth) return false;
+    if (!im || !im.getContext && (!im.complete || !im.naturalWidth)) return false;
     const k = i % per, sx = k % board.cols * board.w, sy = Math.floor(k / board.cols) * board.h, r = Math.max(w / board.w, h / board.h), cw = w / r, ch = h / r;
     g.drawImage(im, sx + (board.w - cw) / 2, sy + (board.h - ch) / 2, cw, ch, x, y, w, h);
     return true;
@@ -642,7 +760,7 @@ const TL = (() => {
     if (d.del) remove(+d.del);
     if (d.left || d.right) change(() => { const i = scenes.findIndex(c => c.id === +(d.left || d.right)), k = i + (d.left ? -1 : 1); if (scenes[k]) [scenes[i], scenes[k]] = [scenes[k], scenes[i]]; });
   });
-  q('#tlRetry').onclick = () => { if (board) { loadPart(); return; } const keep = scenes.map(pub); close(); open(keep.length ? keep : null); };
+  q('#tlRetry').onclick = async () => { if (lost) { const my = gen; if (await locate(my, !board) && !board && my === gen) { picked = null; fromPc(my); } return; } if (board) { loadPart(); return; } const keep = scenes.map(pub); close(); open(keep.length ? keep : null); };
   q('#tlLoad').onclick = loadPart;
   q('#tlPlay').onclick = q('#pcPlay').onclick = toggle;
   q('#tlStageBox').addEventListener('click', e => { if (!q('#tlStageBox').classList.contains('drag')) toggle(); });
@@ -694,5 +812,5 @@ const TL = (() => {
   });
   new ResizeObserver(() => { if (isOpen) { if (part) { pps = clamp(pps, fitPps(), maxPps()); layout(); paintStrip(); } drawOver(); } }).observe(q('#tl'));
 
-  return { open, close, forJob, exact, paint: () => { if (isOpen) paint(); }, get key() { return src && src.key; }, get waiting() { return waiting; }, get ready() { return !!part; }, get joined() { return scenes.length > 1 ? total() : 0; }, setMode: m => { if (scenes.length) change(() => scenes.forEach(c => { c.mode = m; })); }, get isOpen() { return isOpen; } };
+  return { open, openFile, close, forJob, exact, paint: () => { if (isOpen) paint(); }, get key() { return src && src.key; }, get waiting() { return waiting; }, get ready() { return !!part; }, get joined() { return scenes.length > 1 ? total() : 0; }, setMode: m => { if (scenes.length) change(() => scenes.forEach(c => { c.mode = m; })); }, get isOpen() { return isOpen; } };
 })();

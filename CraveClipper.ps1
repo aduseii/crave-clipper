@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.7.2'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.8.0'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -972,7 +972,7 @@ function Set-SendState([string]$req, $obj) {
 function Start-Action($a) {
     $req = [string]$a.req; $id = [string]$a.id
     if (-not $req -or -not $id) { return }
-    if ([string]$a.action -eq 'board' -or [string]$a.action -eq 'part') { Start-Prep $a; return }
+    if (@('board', 'part', 'find', 'marks') -contains [string]$a.action) { Start-Prep $a; return }
     $files = Find-JobFiles $id
     if (-not $files.Count) {
         # the PC may have restarted: fall back to the clip folder, by file name
@@ -1050,25 +1050,59 @@ function Pump-Sends {
 #   {req, action:'part', url|file, start, end}  a small 360p copy of one part, to scrub frame by frame
 # Answers go to cc:send:<req>. A board is just JSON. A part is sent in pieces like a download, together
 # with its frame rate and the times where the picture cuts to a new shot.
+# For a video picked with "Choose a video on this PC" the page plays the file itself, and only asks for:
+#   {req, action:'find', name, size}           where that file is (browsers don't say), and its frame rate
+#   {req, action:'marks', file, start, end}     the shot changes in one part, plus its sound as a small m4a
 $script:Preps = New-Object System.Collections.ArrayList
 $script:LastPrep = [datetime]::MinValue
 $MaxPart = 600
+function Find-Exact([string[]]$paths, [long]$size) {
+    foreach ($f in $paths) {
+        try { $i = Get-Item -LiteralPath $f -Force -ErrorAction Stop; if (-not $i.PSIsContainer -and $i.Length -eq $size) { return $i.FullName } } catch {}
+    }
+    return ''
+}
+function Send-Found($p, [string]$path) {
+    [void](Set-SendState $p.req ([ordered]@{ status = 'done'; path = $path; fps = (Get-Fps $path) }))
+}
+# The folders to look through when the picked file isn't in the usual ones: your user folder, then other drives.
+function Get-SearchRoots {
+    $roots = @($env:USERPROFILE) + @($script:S['LocalDirs']) + @([string]$script:S['OutDir'])
+    foreach ($d in [IO.DriveInfo]::GetDrives()) {
+        try { if ($d.IsReady -and ($d.DriveType -eq 'Fixed' -or $d.DriveType -eq 'Removable') -and -not $env:USERPROFILE.StartsWith($d.Name, [StringComparison]::OrdinalIgnoreCase)) { $roots += $d.Name } } catch {}
+    }
+    return @($roots | Where-Object { $_ } | ForEach-Object { ([string]$_).TrimEnd('\') } | Select-Object -Unique)
+}
 function Start-Prep($a) {
     $script:LastPrep = Get-Date
     $p = @{ req = [string]$a.req; kind = [string]$a.action; id = 'tl-' + [guid]::NewGuid().ToString('N').Substring(0, 10); url = ''; start = 0.0; end = 0.0; dur = 0.0; proc = $null; at = (Get-Date); lastState = [datetime]::MinValue; name = '' }
     try {
         if (-not $script:Ready) { throw 'Your PC is still getting its clipping tools. Try again in a few minutes.' }
+        if ($p.kind -eq 'find') {
+            # the name goes into a .cmd file, so only a plain file name is accepted
+            $want = [string]$a.name; $p['size'] = [long]$a.size
+            if (-not $want -or $want -match '[\\/:*?"<>|\x00-\x1f]') { throw "That file name can't be used." }
+            $near = @(Get-LocalVideos | Where-Object { $_.Name -eq $want } | ForEach-Object { $_.FullName })
+            foreach ($dir in @(@($script:S['LocalDirs']) + @([string]$script:S['OutDir']))) { if ($dir) { $near += Join-Path ([string]$dir) $want } }
+            $hit = Find-Exact $near $p.size
+            if ($hit) { Send-Found $p $hit; return }
+            $p['found'] = Join-Path $WorkDir ($p.id + '.found.txt')
+        }
         $file = ([string]$a.file).Trim(); $p.url = ([string]$a.url).Trim()
         if ($file) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "That video isn't on the PC: $file" }
-        } elseif ($p.url -notmatch '^https?://[^\s"]+$') { throw 'Paste a full video link first.' }
+        } elseif ($p.kind -eq 'marks') { throw 'Pick a video first.'
+        } elseif ($p.kind -ne 'find' -and $p.url -notmatch '^https?://[^\s"]+$') { throw 'Paste a full video link first.' }
         $ff = Q (Join-Path $BinDir 'ffmpeg.exe')
         $lines = New-Object System.Collections.ArrayList
         [void]$lines.Add('@echo off')
         [void]$lines.Add('chcp 65001 >nul')
         [void]$lines.Add(('set "PATH={0};%PATH%"' -f $BinDir))
         $stage = 'Reading the video'
-        if ($p.kind -eq 'board' -and $file) {
+        if ($p.kind -eq 'find') {
+            $stage = 'Looking for the file'
+            foreach ($root in (Get-SearchRoots)) { [void]$lines.Add(('dir /s /b /a-d {0} >> {1} 2>nul' -f (Q ($root + '\' + $want)), (Q $p.found))) }
+        } elseif ($p.kind -eq 'board' -and $file) {
             $d = Get-MediaDuration $file
             if (-not $d) { throw "Couldn't read that video file." }
             $p.dur = $d; $p.name = [IO.Path]::GetFileNameWithoutExtension($file)
@@ -1091,6 +1125,11 @@ function Start-Prep($a) {
                 foreach ($c in (Find-LocalById (Get-VideoId $p.url))) { $cd = Get-MediaDuration $c.FullName; if ($cd -and $cd + 0.5 -ge $e) { $file = $c.FullName; break } }
             }
             $src = $file; $ss = $s
+            if ($p.kind -eq 'marks') {
+                [void]$lines.Add(('{0} -hide_banner -loglevel error -ss {1} -t {3} -i {2} -map 0:v:0 -vf "scale=-2:180,select=''gt(scene,0.3)'',metadata=print:file=-" -f null - > {4}' -f $ff, (Fmt-Num $s), (Q $file), (Fmt-Num $p.dur), (Q (Join-Path $WorkDir ($p.id + '.cuts.txt')))))
+                # no sound in the video: no file, and the page just shows no sound wave
+                [void]$lines.Add(('{0} -y -hide_banner -loglevel error -ss {1} -t {3} -i {2} -map 0:a:0 -ac 1 -ar 16000 -c:a aac -b:a 32k {4}' -f $ff, (Fmt-Num $s), (Q $file), (Fmt-Num $p.dur), (Q (Join-Path $WorkDir ($p.id + '.part.m4a')))))
+            } else {
             if (-not $file) {
                 $from = [math]::Max(0.0, $s - 2)
                 $src = Join-Path $WorkDir ($p.id + '.raw.mp4'); $ss = $s - $from
@@ -1104,6 +1143,7 @@ function Start-Prep($a) {
             [void]$lines.Add('if errorlevel 1 goto fail')
             [void]$lines.Add('echo STAGE Finding the shots')
             [void]$lines.Add(('{0} -hide_banner -loglevel error -i {1} -an -vf "select=''gt(scene,0.3)'',metadata=print:file=-" -f null - > {2}' -f $ff, $out, (Q (Join-Path $WorkDir ($p.id + '.cuts.txt')))))
+            }
             $stage = 'Getting this part'
         }
         [void]$lines.Add('echo CRAVE_OK')
@@ -1153,6 +1193,26 @@ function Update-Preps {
     foreach ($p in @($script:Preps)) {
         try {
             $old = ((Get-Date) - $p.at).TotalMinutes -gt 12
+            if ($p.kind -eq 'find') {
+                # stop at the first match, without waiting for the rest of the search
+                if (((Get-Date) - $p.lastState).TotalSeconds -lt 1 -and -not $p.proc.HasExited) { continue }
+                $done = $p.proc.HasExited -or ((Get-Date) - $p.at).TotalMinutes -gt 3
+                $names = @()
+                try { if (Test-Path -LiteralPath $p.found) { $fs = [IO.File]::Open($p.found, 'Open', 'Read', 'ReadWrite'); try { $names = @((New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() -split "`r?`n" | Where-Object { $_ }) } finally { $fs.Dispose() } } } catch {}
+                $hit = Find-Exact $names $p.size
+                if (-not $hit -and -not $done) {
+                    $p.lastState = Get-Date
+                    [void](Set-SendState $p.req ([ordered]@{ status = 'sending'; stage = 'Looking for the file' }))
+                    continue
+                }
+                [void]$script:Preps.Remove($p)
+                $script:LastPrep = Get-Date
+                Stop-Clip $p
+                if (-not $hit) { throw "Crave Clipper couldn't find this file on your PC. If it's on a phone or a network drive, copy it to Downloads and choose it there." }
+                Send-Found $p $hit
+                Clear-Prep $p
+                continue
+            }
             if (-not $p.proc.HasExited -and -not $old) {
                 if (((Get-Date) - $p.lastState).TotalSeconds -ge 3) {
                     $p.lastState = Get-Date
@@ -1188,7 +1248,15 @@ function Update-Preps {
             if (Test-Path -LiteralPath $ct) {
                 foreach ($m in [regex]::Matches([IO.File]::ReadAllText($ct), 'pts_time:([\d.]+)')) { $cuts += [math]::Round($p.start + [double]::Parse($m.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture), 3) }
             }
-            $meta = [ordered]@{ start = $p.start; end = $p.end; fps = (Get-Fps $out); cuts = @($cuts) }
+            if ($p.kind -eq 'marks') {
+                $out = Join-Path $WorkDir ($p.id + '.part.m4a')
+                if (-not (Test-Path -LiteralPath $out) -or -not (Get-Item -LiteralPath $out).Length) {
+                    [void](Set-SendState $p.req ([ordered]@{ status = 'done'; cuts = @($cuts) }))
+                    Clear-Prep $p
+                    continue
+                }
+            }
+            $meta = [ordered]@{ start = $p.start; end = $p.end; fps = $(if ($p.kind -eq 'marks') { 0 } else { Get-Fps $out }); cuts = @($cuts) }
             Clear-Prep $p $out
             Add-Send $p.req $out $meta
         } catch {
