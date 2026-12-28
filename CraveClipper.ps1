@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.7.0'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.7.2'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -1481,7 +1481,7 @@ function loadVideo(id,s,e,play){
     $('#pvMsg').hidden=true;$('#player').hidden=false;
     const opts={videoId:id,startSeconds:s||0};if(e)opts.endSeconds=e;
     if(!player){
-      player=new YT.Player('player',{host:'https://www.youtube-nocookie.com',videoId:id,playerVars:{rel:0,modestbranding:1,start:Math.floor(s||0),end:e?Math.ceil(e):undefined,playsinline:1},events:{onReady:()=>{if(play)player.playVideo()}}});
+      player=new YT.Player('player',{host:'https://www.youtube.com',videoId:id,playerVars:{rel:0,modestbranding:1,start:Math.floor(s||0),end:e?Math.ceil(e):undefined,playsinline:1},events:{onReady:()=>{if(play)player.playVideo()}}});
     }else if(play){player.loadVideoById(opts)}else{player.cueVideoById(opts)}
     playerVid=id;
   };
