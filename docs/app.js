@@ -14,7 +14,7 @@
 //   cc:send:<req> {status: sending|ready|done|error, done, chunks, size, name, error}
 //   cc:file:<req>:<n> base64 piece n of the file
 const DB_URL = 'https://careful-flounder-197339.upstash.io';
-const VERSION = '1.9.0';
+const VERSION = '1.9.2';
 const PC_NEEDS = '1.4.0';   // Download, Save to Drive and quality need this on the PC
 const older = (a, b) => { a = String(a || '0').split('.').map(Number); b = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
 const OLD_PC = 'Your PC is running an older Crave Clipper, so it can\'t do this yet. On the PC, right-click the Crave Clipper tray icon and choose Check for updates (or close and reopen it).';
@@ -58,7 +58,7 @@ const saveJob = j => { j.updated = Date.now(); return redis('SET', 'cc:job:' + j
 // ---------------------------------------------------------------- unlock
 function showLogin(msg) {
   $('#app').hidden = true; $('#login').hidden = false;
-  $('#loginTitle').textContent = 'Unlock Crave Clipper';
+  $('#loginTitle').textContent = 'Unlock this device';
   $('#loginHint').innerHTML = 'Paste your <b>UPSTASH_REDIS_REST_TOKEN</b> (Upstash console &rsaquo; your crave-clipper database &rsaquo; REST API). It stays on this device only.';
   $('#loginErr').textContent = msg || '';
   setTimeout(() => $('#pw').focus(), 50);
