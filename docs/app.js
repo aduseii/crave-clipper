@@ -14,7 +14,7 @@
 //   cc:send:<req> {status: sending|ready|done|error, done, chunks, size, name, error}
 //   cc:file:<req>:<n> base64 piece n of the file
 const DB_URL = 'https://careful-flounder-197339.upstash.io';
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const PC_NEEDS = '1.4.0';   // Download, Save to Drive and quality need this on the PC
 const older = (a, b) => { a = String(a || '0').split('.').map(Number); b = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
 const OLD_PC = 'Your PC is running an older Crave Clipper, so it can\'t do this yet. On the PC, right-click the Crave Clipper tray icon and choose Check for updates (or close and reopen it).';
@@ -75,12 +75,12 @@ $('#logout').onclick = () => { if (!confirm('Lock Crave Clipper on this device? 
 
 // ---------------------------------------------------------------- form
 function setChips() {
-  document.querySelectorAll('#formats .chip').forEach(c => c.classList.toggle('on', fmts.has(c.dataset.f)));
+  document.querySelectorAll('#formats .chip').forEach(c => { const on = fmts.has(c.dataset.f); c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); });
   document.querySelectorAll('#mode .chip').forEach(c => c.classList.toggle('on', c.dataset.m === mode));
   $('#quality').value = quality; $('#modeBox').hidden = !(fmts.has('4x5') || fmts.has('9x16')); moreText(); TL.paint();
 }
-document.querySelectorAll('#formats .chip').forEach(c => c.onclick = () => { fmts.has(c.dataset.f) ? fmts.delete(c.dataset.f) : fmts.add(c.dataset.f); if (!fmts.size) fmts.add(c.dataset.f); setChips(); });
-document.querySelectorAll('#mode .chip').forEach(c => c.onclick = () => { mode = c.dataset.m; setChips(); TL.setMode(mode); });
+document.querySelectorAll('#formats .chip').forEach(c => c.onclick = () => { fmts.has(c.dataset.f) ? fmts.delete(c.dataset.f) : fmts.add(c.dataset.f); if (!fmts.size) fmts.add(c.dataset.f); if (fmts.has(c.dataset.f)) TL.view(c.dataset.f); setChips(); });
+document.querySelectorAll('#mode .chip').forEach(c => c.onclick = () => { mode = c.dataset.m; TL.setMode(mode); setChips(); });
 const QUALITIES = { best: 'Best', 2160: '4K', 1440: '1440p', 1080: '1080p', 720: '720p', 480: '480p' };
 $('#quality').onchange = () => { quality = $('#quality').value; moreText(); };
 function moreText() { $('#moreText').textContent = ($('#thumb').value.trim() ? 'frame at ' + $('#thumb').value.trim() : 'no thumbnail') + ', ' + (QUALITIES[quality] || quality); }
@@ -102,7 +102,7 @@ function loadVideo(id, s, e, play) {
 function lenText() {
   const s = secs($('#start').value), e = secs($('#end').value), only = $('#thumbOnly').checked;
   const joined = TL.joined;     // several scenes: their own total, without the gaps
-  $('#len').textContent = only ? 'Thumbnail only' : joined ? fmt(Math.round(joined)) + ' long' : s != null && e != null && e > s ? fmt(Math.round(e - s)) + ' long' : '';
+  $('#len').textContent = only ? 'Thumbnail only' : joined ? TL.count + ' scenes, ' + fmt(Math.round(joined)) + ' long' : s != null && e != null && e > s ? fmt(Math.round(e - s)) + ' long' : '';
 }
 function preview(force) {
   clearTimeout(pvTimer);
@@ -151,7 +151,7 @@ addEventListener('drop', e => { document.body.classList.remove('drop'); if (drag
 $('#url').addEventListener('input', () => { clearTimeout(openTimer); openTimer = setTimeout(openVideo, 600); });
 $('#url').addEventListener('keydown', e => { if (e.key === 'Enter') openVideo(); });
 $('#thumbNow').onclick = () => {
-  if (TL.ready) { $('#tlThumb').click(); return; }
+  if (TL.ready) { $('#thumb').value = TL.now; moreText(); lenText(); return; }
   const t = playerTime(); if (t == null) return;
   $('#thumb').value = TL.exact(Math.floor(t * 10) / 10); moreText();
 };
@@ -230,34 +230,43 @@ function jobRow(j) {
   const files = st !== 'done' ? '' : outs.map(o => {
     const k = j.id + '|' + o.name, d = dl[k], what = outs.length > 1 ? ' ' + esc(outLabel(o).replace(/^Video /, '')) : '', tip = ' title="' + esc(o.name + (o.size ? ', ' + mb(o.size) : '')) + '"';
     return d && d.ready ? '<button class="btn small primary" data-save="' + esc(k) + '">Save' + what + '</button>'
-      : '<button class="btn small primary" data-get="' + esc(k) + '"' + tip + (d ? ' disabled' : '') + '>' + (d ? esc(d.msg) : 'Download' + what) + '</button>';
-  }).join('') + (!outs.length ? '' : j.drive ? '<a class="btn small" href="' + esc(driveSearch(j.name)) + '" target="_blank" rel="noopener">Open in Drive</a>'
-    : j.canDrive === false ? '' : '<button class="btn small" data-drive="' + id + '"' + (dl[j.id] ? ' disabled' : '') + '>' + (dl[j.id] ? esc(dl[j.id].msg) : 'Save to Drive') + '</button>');
+      : '<button class="btn small" data-get="' + esc(k) + '"' + tip + (d ? ' disabled' : '') + '>' + (d ? esc(d.msg) : 'Download' + what) + '</button>';
+  }).join('') ; const drive = st !== 'done' || !outs.length ? '' : j.drive ? '<a href="' + esc(driveSearch(j.name)) + '" target="_blank" rel="noopener">Open in Drive</a>'
+    : j.canDrive === false ? '' : '<button data-drive="' + id + '"' + (dl[j.id] ? ' disabled' : '') + '>Save to Drive</button>';
   const plain = st === 'error' ? explain(j.error) : '';
   return '<div class="job">' + (st === 'done' && j.preview ? '<img class="pic" src="' + esc(j.preview) + '" alt="">' : '') +
     '<div class="jbody"><div class="jname">' + esc(j.name) + '</div><div class="jmeta">' + times + ' &middot; ' + shown + (j.drive ? ' &middot; in Google Drive' : '') + '</div>' +
     (st === 'running' || st === 'queued' ? '<div class="jstage">' + stage + (st === 'running' && !off && j.progress ? ' ' + (+j.progress) + '%' : '') + '</div>' : '') +
     (st === 'running' && !off ? '<div class="bar"><i style="width:' + (+j.progress || 2) + '%"></i></div>' : '') +
+    (dl[j.id] ? '<div class="jstage">' + esc(dl[j.id].msg) + '</div>' : '') +
     (st === 'cancelled' ? '<div class="jmeta">Cancelled</div>' : '') +
     (plain ? '<div class="jnote">' + esc(plain) + '</div>' + (plain !== j.error && j.error ? '<details class="why" data-why="' + id + '"><summary>Details</summary><div>' + esc(j.error) + '</div></details>' : '') : '') +
     (notes[j.id] ? '<div class="jnote" role="alert">' + esc(notes[j.id]) + '</div>' : '') + '</div>' +
     '<div class="outs">' + files +
     (st === 'error' || st === 'cancelled' ? '<button class="btn small" data-retry="' + id + '">Try again</button>' : '') +
-    '<button class="btn small quiet" data-load="' + id + '">Edit</button>' +
-    '<button class="btn small quiet" data-remove="' + id + '">' + (st === 'running' ? 'Cancel' : 'Remove') + '</button></div></div>';
+    (st === 'running' ? '<button class="btn small quiet" data-remove="' + id + '">Cancel</button>' : '') +
+    '<details class="menu" data-menu="' + id + '"><summary class="icon" aria-label="More for ' + esc(j.name) + '" title="More"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></summary><div class="pop">' + drive +
+    '<button data-load="' + id + '">Edit</button>' + (st === 'running' ? '' : '<button data-remove="' + id + '">Remove</button>') + '</div></details></div></div>';
 }
 // Clips that failed or were cancelled more than an hour ago fold away under the list.
 const isOld = j => (j.status === 'error' || j.status === 'cancelled') && Date.now() - (j.updated || j.created || 0) > RECENT;
 function renderJobs() {
   if (!state) return;
-  const opened = new Set([...document.querySelectorAll('.why[open]')].map(d => d.dataset.why));   // keep Details open across redraws
+  const opened = new Set([...document.querySelectorAll('.why[open]')].map(d => d.dataset.why)), menu = document.querySelector('.menu[open][data-menu]');   // keep Details and a clip's menu open across redraws
   const old = state.jobs.filter(isOld), jobs = state.jobs.filter(j => !isOld(j)), some = showAll ? jobs : jobs.slice(0, 6);
-  $('#jobs').innerHTML = jobs.length ? some.map(jobRow).join('') + (jobs.length > some.length ? '<button class="btn small" data-all="1">Show ' + (jobs.length - some.length) + ' more</button>' : '')
-    : '<div class="empty">No clips yet. Paste a link above to start one.</div>';
+  put('#jobs', jobs.length ? some.map(jobRow).join('') + (jobs.length > some.length ? '<button class="btn small" data-all="1">Show ' + (jobs.length - some.length) + ' more</button>' : '')
+    : '<div class="empty">No clips yet. Paste a link above to start one.</div>');
   $('#failed').hidden = !old.length; $('#failedTitle').textContent = old.length + (old.length > 1 ? ' older clips that didn\'t finish' : ' older clip that didn\'t finish');
-  $('#failedJobs').innerHTML = old.map(jobRow).join('');
+  put('#failedJobs', old.map(jobRow).join(''));
   document.querySelectorAll('.why').forEach(d => { d.open = opened.has(d.dataset.why); });
+  if (menu) document.querySelectorAll('.menu[data-menu]').forEach(d => { if (d.dataset.menu === menu.dataset.menu) d.open = true; });
 }
+// Only redraws when something changed, so the list doesn't flicker or lose the keyboard's place every few seconds.
+const drawn = {};
+function put(where, html) { if (drawn[where] !== html) $(where).innerHTML = drawn[where] = html; }
+// The ... menus: one open at a time, closed by a choice, a click elsewhere or Escape.
+document.addEventListener('click', e => document.querySelectorAll('.menu[open]').forEach(m => { if (!m.contains(e.target) || e.target.closest('.pop button:not([data-stay]),.pop a')) m.open = false; }));
+document.addEventListener('keydown', e => { const m = e.key === 'Escape' && document.querySelector('.menu[open]'); if (m) { m.open = false; m.querySelector('summary').focus(); } });
 const forget = ids => pipe(ids.flatMap(id => [['LREM', 'cc:queue', 0, id], ['LREM', 'cc:jobs', 0, id], ['DEL', 'cc:job:' + id]]));
 // Removing is instant and never asks; Undo puts the clips back for a few seconds after.
 let removed = [], undoTimer;
