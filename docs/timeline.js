@@ -15,7 +15,7 @@ const TL = (() => {
   let win = { a: 0, b: 180 };                        // the part marked on the overview
   let scenes = [], sel = null, undo = [], nextId = 1;
   let waiting = false;                               // the PC isn't there yet; app.js checks on it more often
-  let t = 0, playing = false, result = null, view = '16x9', pps = 10;   // pps = timeline pixels per second
+  let t = 0, playing = false, raf = 0, result = null, check = null, view = '16x9', pps = 10;   // pps = timeline pixels per second
 
   // ---------------------------------------------------------------- times
   function exact(s) {
@@ -124,7 +124,7 @@ const TL = (() => {
       });
       const blob = await fetchFile(req, v, (x, y) => { if (my === gen) say(what + 'loading ' + Math.round(100 * x / y) + '%'); });
       if (my !== gen) return;
-      const p = { start: +v.start, end: +v.end, fps: +v.fps || 30, cuts: arr(v.cuts).map(Number), src: URL.createObjectURL(blob), tiles: new Map(), wave: null };
+      const p = { start: +v.start, end: +v.end, fps: +v.fps || 30, cuts: arr(v.cuts).map(Number), src: URL.createObjectURL(blob), tiles: new Map(), edges: new Map(), wave: null };
       p.video = mkVideo(p.src, false); p.grab = mkVideo(p.src, true);
       await new Promise((ok, no) => { p.video.onloadeddata = ok; p.video.onerror = () => no(new Error('This browser couldn\'t open the preview. Try Chrome, Edge or Safari.')); setTimeout(ok, 8000); });
       if (my !== gen) { p.video.remove(); p.grab.remove(); URL.revokeObjectURL(p.src); return; }
@@ -227,7 +227,7 @@ const TL = (() => {
     v.currentTime = t - part.start + frame() * .5;        // the middle of a frame, so it never lands on its neighbour
     playhead(); drawStage();
   }
-  function stop() { playing = false; result = null; parts.forEach(p => p.video.pause()); playIcon(); }
+  function stop() { playing = false; result = null; check = null; cancelAnimationFrame(raf); parts.forEach(p => p.video.pause()); playIcon(); }
   function start(i) {
     if (!part) return;
     playing = true; result = i == null ? null : i;
@@ -238,8 +238,9 @@ const TL = (() => {
       parts.forEach(p => { if (p !== partAt(scenes[i].start)) p.video.play().then(() => { if (p !== part || !playing) p.video.pause(); }).catch(() => { }); });
       goScene(i);
     } else { if (t >= part.end - 2 * frame()) seek(part.start); part.video.play().catch(() => stop()); }
-    playIcon(); requestAnimationFrame(tick);
+    playIcon(); run();
   }
+  const run = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(tick); };   // only ever one loop
   function goScene(i) {
     const c = scenes[i], p = partAt(c.start); result = i; sel = c.id;
     if (p !== part) { part.video.pause(); part = p; layout(); }
@@ -250,16 +251,18 @@ const TL = (() => {
     const v = part.video;
     if (!v.seeking) {
       t = part.start + v.currentTime;
+      if (check && (v.ended || t >= check.until - frame() * .5)) { const at = check.rest; stop(); seek(at); reveal(at); return; }
       if (result != null && t >= scenes[result].end - frame() * .5) {
         if (result + 1 < scenes.length) goScene(result + 1); else { const c = scenes[result]; stop(); seek(c.end - frame()); }
       } else if (v.ended) stop();
-      playhead(); reveal(t); drawStage();
+      playhead(); reveal(t); drawStage(); if (check) edgeLive();
     }
-    requestAnimationFrame(tick);
+    if (playing) run();
   }
   function playIcon() {
-    q('#tlPlay').textContent = playing && result == null ? 'Pause' : 'Play';
+    q('#tlPlay').textContent = playing && result == null && !check ? 'Pause' : 'Play';
     q('#tlResult').textContent = playing && result != null ? 'Stop' : 'Play the clip';
+    paintEdges();
   }
   function step(n) { stop(); seek(frameTime(Math.max(0, frameNo(t) + n))); reveal(t); }
   function jump(dir) {
@@ -267,6 +270,74 @@ const TL = (() => {
     const m = dir > 0 ? marks.find(x => x > t + frame() * .6) : marks.reverse().find(x => x < t - frame() * .6);
     if (m != null) { stop(); seek(m); reveal(t); }
   }
+
+  // ---------------------------------------------------------------- checking where a scene starts and ends
+  // Under the timeline: the first and last frame that will be in the clip, each with a button that plays
+  // only that end of it, and buttons that move it a frame at a time.
+  const CHECK_LEN = 3;
+  let wantedEdges = [];
+  const checked = () => selected() || scenes[0];
+  // The PC's cut keeps frames from start up to, but not including, end. Typed times can fall between frames.
+  const firstNo = (c, p) => Math.max(0, Math.ceil((c.start - p.start) * p.fps - .1));
+  const lastNo = (c, p) => Math.max(firstNo(c, p), Math.ceil((c.end - p.start) * p.fps - .1) - 1);
+  const edgeNo = (c, which, p) => which === 'start' ? firstNo(c, p) : lastNo(c, p);
+  const edgePart = (c, which) => which === 'start' ? partAt(c.start) : part && c.end > part.start && c.end <= part.end + .05 ? part : parts.find(p => c.end > p.start && c.end <= p.end + .05);
+  // shows the loaded part that holds this edge, or asks the PC for it
+  function openEdge(c, which) {
+    const p = edgePart(c, which);
+    if (p) { if (p !== part) { usePart(p, c[which]); sel = c.id; paint(); } return true; }
+    if (loading) return false;
+    sel = c.id; win = which === 'start' ? windowFor(c) : { a: Math.max(0, c.end - 60), b: Math.min(board.duration, c.end + 20) };
+    paint(); loadPart(); return false;
+  }
+  function checkEdge(which) {
+    const c = checked(); if (!c) { say('Press Start here and End here first.', true); return; }
+    const again = check && check.which === which, rest = check && check.rest;
+    stop(); say('');
+    if (again) { seek(rest); reveal(rest); return; }
+    if (!openEdge(c, which)) return;
+    const first = frameTime(firstNo(c, part)), last = frameTime(lastNo(c, part)), end = Math.min(c.end, part.end);
+    const from = which === 'start' ? Math.max(first, part.start) : Math.max(first, part.start, end - CHECK_LEN);
+    sel = c.id; paint(); seek(from); reveal(from);
+    check = { which, until: which === 'start' ? Math.min(end, from + CHECK_LEN) : end, rest: which === 'start' ? first : last };
+    playing = true; part.video.play().catch(() => stop()); playIcon(); run();
+  }
+  function nudge(which, by) {
+    const c = checked(); if (!c || !openEdge(c, which)) return;
+    const replay = check && check.which === which;
+    stop();
+    change(() => { sel = c.id; moveEdge(c, which, frameTime(Math.max(0, edgeNo(c, which, part) + by + (which === 'end' ? 1 : 0)))); });
+    const at = frameTime(edgeNo(c, which, part)); seek(at); reveal(at);
+    if (replay) checkEdge(which);
+  }
+  function paintEdges() {
+    const c = part && checked(), n = scenes.length > 1 && c ? 'Scene ' + (scenes.indexOf(c) + 1) + ' ' : '';
+    q('#tlEdges').hidden = !c; if (!c) return;
+    document.querySelectorAll('.tledge').forEach(el => {
+      const w = el.dataset.which, here = edgePart(c, w), on = check && check.which === w, word = w === 'start' ? 'start' : 'end';
+      el.querySelector('.edgename').textContent = n ? n + word + 's at' : w === 'start' ? 'Starts at' : 'Ends at';
+      el.querySelector('.edgetime').textContent = exact(c[w]);
+      el.querySelector('.edgeplay').textContent = on ? 'Stop' : here ? 'Play the ' + word : 'Load the ' + word;
+      el.querySelector('.edgeplay').disabled = !here && !!loading;
+      el.classList.toggle('on', !!on);
+    });
+  }
+  function drawEdges() {
+    wantedEdges = [];
+    const c = part && checked(); if (!c) return;
+    document.querySelectorAll('.tledge').forEach(el => {
+      const w = el.dataset.which, p = edgePart(c, w), cv = el.querySelector('canvas');
+      if (check && check.which === w) return;                       // it's showing the playing picture
+      const key = p && edgeNo(c, w, p), im = p && p.edges.get(key);
+      if (im) edgePic(cv, im, im.width, im.height);
+      else { if (!p) cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); if (p === part) wantedEdges.push(key); }
+    });
+  }
+  function edgePic(cv, im, w, h) {
+    const W = Math.round(cv.height * w / h); if (cv.width !== W) cv.width = W;
+    cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+  }
+  function edgeLive() { const v = part.video; if (v.videoWidth && v.readyState >= 2) edgePic(q('.tledge[data-which=' + check.which + '] canvas'), v, v.videoWidth, v.videoHeight); }
 
   // ---------------------------------------------------------------- the picture: exactly how the clip will be framed
   const tiny = document.createElement('canvas');
@@ -351,22 +422,22 @@ const TL = (() => {
     // shot changes
     g.fillStyle = '#fbbf24';
     for (const c of part.cuts) { const x = X(c) - left; if (x < -4 || x > W + 4) continue; g.fillRect(x - .5, RULER_H - 5, 1.5, 5); g.globalAlpha = .55; g.fillRect(x - .5, RULER_H, 1, TILE_H); g.globalAlpha = 1; }
-    grab();
+    drawEdges(); grab();
   }
   function nearest(key, every) { const f = Math.round(every * part.fps); for (let k = 2; k <= 64; k *= 2) { const im = part.tiles.get(Math.floor(key / (f * k)) * f * k); if (im) return im; } return null; }
   async function grab() {
     if (grabbing || !part) return;
     grabbing = true;
     try {
-      while (wanted.length && part) {
-        const p = part, key = wanted.shift(); if (p.tiles.has(key)) continue;
+      while ((wantedEdges.length || wanted.length) && part) {
+        const p = part, big = wantedEdges.length > 0, key = big ? wantedEdges.shift() : wanted.shift(), kept = big ? p.edges : p.tiles; if (kept.has(key)) continue;
         await new Promise(ok => { const done = () => { clearTimeout(k); p.grab.removeEventListener('seeked', done); ok(); }; const k = setTimeout(done, 1500); p.grab.addEventListener('seeked', done); p.grab.currentTime = Math.min((key + .5) / p.fps, (p.end - p.start) - .01); });
         if (p !== part) break;
         if (!p.grab.videoWidth || p.grab.readyState < 2) continue;
-        const c = document.createElement('canvas'); c.height = TILE_H * 1.5; c.width = Math.round(c.height * p.grab.videoWidth / p.grab.videoHeight);
+        const c = document.createElement('canvas'); c.height = big ? 200 : TILE_H * 1.5; c.width = Math.round(c.height * p.grab.videoWidth / p.grab.videoHeight);
         c.getContext('2d').drawImage(p.grab, 0, 0, c.width, c.height);
-        if (p.tiles.size > 900) p.tiles.delete(p.tiles.keys().next().value);
-        p.tiles.set(key, c); queueDraw();
+        if (kept.size > (big ? 40 : 900)) kept.delete(kept.keys().next().value);
+        kept.set(key, c); queueDraw();
       }
     } finally { grabbing = false; }
   }
@@ -380,7 +451,7 @@ const TL = (() => {
       const a = X(Math.max(c.start, part.start)), b = X(Math.min(c.end, part.end));
       return '<div class="tlscene' + (c.id === sel ? ' on' : '') + '" data-id="' + c.id + '" style="left:' + a + 'px;width:' + (b - a) + 'px"><b>' + (i + 1) + '</b><i data-edge="start"></i><i data-edge="end"></i></div>';
     }).join('');
-    playhead(); drawStrip();
+    playhead(); paintEdges(); drawStrip();
   }
 
   // ---------------------------------------------------------------- overview: the whole video
@@ -556,6 +627,12 @@ const TL = (() => {
   q('#tlRetry').onclick = () => { if (board) { loadPart(); return; } const keep = scenes.map(pub); close(); open(keep.length ? keep : null); };
   q('#tlLoad').onclick = loadPart;
   q('#tlPlay').onclick = () => { if (playing && result == null) stop(); else { stop(); start(); } };
+  document.querySelectorAll('.tledge').forEach(el => {
+    const w = el.dataset.which;
+    el.querySelector('.edgeplay').onclick = () => checkEdge(w);
+    el.querySelector('.edgepic').onclick = () => checkEdge(w);
+    el.querySelectorAll('[data-by]').forEach(b => { b.onclick = () => nudge(w, +b.dataset.by); });
+  });
   q('#tlResult').onclick = () => {
     if (!part) { preview(true); return; }
     if (playing && result != null) { stop(); return; }
@@ -581,7 +658,7 @@ const TL = (() => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target.type === 'range' && k.startsWith('arrow')) return;
     if (k === ' ' && e.target.tagName === 'BUTTON') return;                // space presses the focused button
-    const f = { ' ': q('#tlPlay').onclick, arrowleft: () => step(e.shiftKey ? -Math.round(part.fps) : -1), arrowright: () => step(e.shiftKey ? Math.round(part.fps) : 1), arrowup: () => jump(-1), arrowdown: () => jump(1), i: () => setEdge('start'), o: () => setEdge('end'), a: addShot, s: split, delete: () => sel && remove(sel), backspace: () => sel && remove(sel) }[k];
+    const f = { ' ': q('#tlPlay').onclick, arrowleft: () => step(e.shiftKey ? -Math.round(part.fps) : -1), arrowright: () => step(e.shiftKey ? Math.round(part.fps) : 1), arrowup: () => jump(-1), arrowdown: () => jump(1), i: () => setEdge('start'), o: () => setEdge('end'), '[': () => checkEdge('start'), ']': () => checkEdge('end'), a: addShot, s: split, delete: () => sel && remove(sel), backspace: () => sel && remove(sel) }[k];
     if (f && q('#tl').getBoundingClientRect().top < innerHeight && q('#tl').getBoundingClientRect().bottom > 0) { e.preventDefault(); f(); }
   });
   new ResizeObserver(() => { if (isOpen) { if (part) { pps = clamp(pps, fitPps(), maxPps()); layout(); paintStrip(); } drawOver(); } }).observe(q('#tl'));

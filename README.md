@@ -55,13 +55,16 @@ PC. If Crave Clipper isn't running there, the page waits and loads the timeline 
   part** (videos under 10 minutes load whole). With Start and End filled in, it opens there by itself.
 - The timeline below it shows that part's frames and sound. Yellow lines mark where the picture cuts to a
   new shot. Zoom with the slider or Ctrl + scroll.
+- Under it are the clip's exact first and last frames. **Play the start** plays the first 3 seconds and goes
+  back to the first frame; **Play the end** plays the last 3 seconds and stops on the last frame. **-1 frame**
+  and **+1 frame** move that end. With several scenes, this is for the selected one.
 - **Add a scene** makes a scene from the shot under the playhead. Drag its edges, or use **Start here**
   and **End here**. To cut out a middle, **Split** before and after it and remove that piece.
 - Scenes play in the order of the list (up to 12). They can come from different parts of the video.
 - 4:5 and 9:16 framing is per scene: **Fit**, or **Fill** with the crop moved left or right.
 - **Play the clip** shows the joined clip with its framing before you press **Clip it**.
 - Keys: Space play, arrows one frame (Shift: one second), up/down previous/next shot, A add shot, I/O start
-  and end, S split, Delete remove, Ctrl+Z undo.
+  and end, [ and ] play the start and the end, S split, Delete remove, Ctrl+Z undo.
 - For other AIs: the page is `docs/timeline.js`. The PC supplies the pictures (`Start-Prep`, `Update-Preps`)
   and cuts scene jobs in `Start-SceneClip`. Jobs from any source can carry scenes in place of `start` and
   `end`: `"scenes":[{"start":"17:20","end":"17:41","mode":"crop","x":0.4},{"start":"18:02","end":"18:20"}]`
