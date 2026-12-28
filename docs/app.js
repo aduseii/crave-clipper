@@ -92,7 +92,7 @@ function loadVideo(id, s, e, play) {
   const run = () => {
     $('#pvMsg').hidden = true; $('#player').hidden = false;
     const opts = { videoId: id, startSeconds: s || 0 }; if (e) opts.endSeconds = e;
-    if (!player) player = new YT.Player('player', { host: 'https://www.youtube-nocookie.com', videoId: id, playerVars: { rel: 0, modestbranding: 1, start: Math.floor(s || 0), end: e ? Math.ceil(e) : undefined, playsinline: 1 }, events: { onReady: () => { if (play) player.playVideo(); } } });
+    if (!player) player = new YT.Player('player', { host: 'https://www.youtube.com', videoId: id, playerVars: { rel: 0, modestbranding: 1, start: Math.floor(s || 0), end: e ? Math.ceil(e) : undefined, playsinline: 1 }, events: { onReady: () => { if (play) player.playVideo(); } } });
     else if (play) player.loadVideoById(opts); else player.cueVideoById(opts);
     playerVid = id;
   };
