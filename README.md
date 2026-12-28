@@ -46,6 +46,8 @@ the tray menu's **PC settings** opens the local page.
 - Shape: **16:9**, **4:5 (1080x1350)** and/or **9:16 reel**. Only 16:9 is on to begin with. With a tall shape on,
   choose **Fit** (whole frame over a blurred copy, nobody cut off) or **Fill** (crop, with a left/right slider).
 - Thumbnail and quality are folded away under **Thumbnail and quality**.
+- The PC downloads an untouched copy of YouTube's video and encodes it once. A 4:5 or 9:16 **crop** at 1080p starts
+  from the 1440p version when there is one. A copy already on the PC is only used if it is as sharp as the quality chosen.
 - Clips save to `Videos\Sitcom Crave Clips` as H.264 MP4s that Instagram, X and TikTok accept.
 
 ## The timeline

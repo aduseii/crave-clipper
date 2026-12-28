@@ -11,7 +11,7 @@ param([switch]$Background)
 
 $ErrorActionPreference = 'Stop'
 $App       = 'Crave Clipper'
-$Version   = '1.7.2'      # bump this on every change pushed to GitHub - installed copies update themselves
+$Version   = '1.7.5'      # bump this on every change pushed to GitHub - installed copies update themselves
 $UpdateUrl = 'https://raw.githubusercontent.com/aduseii/crave-clipper/main/CraveClipper.ps1'
 $Port      = 8765
 $BaseUrl   = "http://localhost:$Port/"
@@ -250,24 +250,44 @@ function New-ClipJob($d, [string]$source = 'page', [string]$driveFile = '', [str
     return $j
 }
 
-# Quality: the most YouTube resolution to fetch (-S res:N picks the closest at or below it, or the best
-# there is if the video is smaller), and how hard to encode. Above 1080p YouTube only has VP9/AV1,
-# which is fine: every clip is re-encoded to H.264 MP4 for Instagram, X and TikTok.
+# Quality: the most resolution to fetch, and how hard to encode. Every clip is re-encoded to H.264 MP4
+# for Instagram, X and TikTok, once: the download itself is an untouched copy of what YouTube sends.
 $QualityInfo = [ordered]@{
-    'best' = @{ Sort = 'res,fps';      Enc = '-c:v libx264 -preset medium -crf 16'; Audio = '256k' }
-    '2160' = @{ Sort = 'res:2160,fps'; Enc = '-c:v libx264 -preset medium -crf 16'; Audio = '256k' }
-    '1440' = @{ Sort = 'res:1440,fps'; Enc = '-c:v libx264 -preset medium -crf 17'; Audio = '256k' }
-    '1080' = @{ Sort = 'res:1080,fps,vcodec:avc1'; Enc = '-c:v libx264 -preset veryfast -crf 18'; Audio = '192k' }
-    '720'  = @{ Sort = 'res:720,fps,vcodec:avc1';  Enc = '-c:v libx264 -preset veryfast -crf 20'; Audio = '160k' }
-    '480'  = @{ Sort = 'res:480,vcodec:avc1';      Enc = '-c:v libx264 -preset veryfast -crf 23'; Audio = '128k' }
+    'best' = @{ Enc = '-c:v libx264 -preset medium -crf 16'; Audio = '256k' }
+    '2160' = @{ Enc = '-c:v libx264 -preset medium -crf 16'; Audio = '256k' }
+    '1440' = @{ Enc = '-c:v libx264 -preset medium -crf 17'; Audio = '256k' }
+    '1080' = @{ Enc = '-c:v libx264 -preset faster -crf 17'; Audio = '256k' }
+    '720'  = @{ Enc = '-c:v libx264 -preset faster -crf 18'; Audio = '192k' }
+    '480'  = @{ Enc = '-c:v libx264 -preset veryfast -crf 21'; Audio = '128k' }
+}
+# Which YouTube version to fetch. -S res:N picks the closest at or below N, or the best there is if the
+# video is smaller. Then: no HDR (it comes out grey and washed out as a normal MP4), the original language,
+# plain https (FFmpeg can lose the picture when it starts in the middle of an HLS stream), the higher
+# bitrate Premium version when YouTube offers one, and VP9 before H.264, which YouTube squeezes harder.
+function Get-SourceArgs([string]$qk, $formats, [bool]$crop) {
+    $res = 'res'
+    if ($qk -match '^\d+$') {
+        $n = [int]$qk
+        # a 4:5 or 9:16 crop only keeps a slice of the picture and enlarges it, so start from a sharper one
+        if ($crop -and $n -eq 1080 -and @($formats | Where-Object { $_ -ne '16x9' }).Count) { $n = 1440 }
+        $res = "res:$n"
+    }
+    return ('-f "bv*+ba/b" -S "{0},fps,hdr:SDR,lang,proto,source,vcodec:vp9"' -f $res)
+}
+# Keeps a 16:9 (or upright) picture within the chosen quality. Never enlarges.
+function Get-CapFilter([string]$qk) {
+    if ($qk -notmatch '^\d+$') { return '' }
+    $n = [int]$qk; $long = [int][math]::Ceiling($n * 8 / 9) * 2
+    $k = "min(1,min($n/min(iw,ih),$long/max(iw,ih)))"
+    return "scale='round(iw*$k/2)*2':'round(ih*$k/2)*2':flags=lanczos"
 }
 function Get-FrameArgs([string]$f, [string]$mode) {
     # ffmpeg video filter arguments for a format; '' keeps the original 16:9 frame
     if ($f -eq '16x9') { return '' }
     $W = $FormatInfo[$f].W; $H = $FormatInfo[$f].H
-    if ($mode -eq 'crop') { return ('-vf "crop=trunc(ih*{0}/{1}/2)*2:ih,scale={0}:{1},setsar=1"' -f $W, $H) }
+    if ($mode -eq 'crop') { return ('-vf "crop=trunc(ih*{0}/{1}/2)*2:ih,scale={0}:{1}:flags=lanczos,setsar=1"' -f $W, $H) }
     # fit: the whole frame stays in view over a blurred copy of itself, so nobody gets cut off
-    return ('-filter_complex "[0:v]split[a][b];[a]scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1},boxblur=25:2,eq=brightness=-0.08[bg];[b]scale={0}:{1}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]" -map "[v]"' -f $W, $H)
+    return ('-filter_complex "[0:v]split[a][b];[a]scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1},boxblur=25:2,eq=brightness=-0.08[bg];[b]scale={0}:{1}:force_original_aspect_ratio=decrease:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]" -map "[v]"' -f $W, $H)
 }
 
 # ---------------------------------------------------------------- scenes (timeline editor)
@@ -291,22 +311,22 @@ function Read-Scenes($raw, [string]$mode) {
     return $list
 }
 function Fmt-Num([double]$n) { return $n.ToString('0.###', [Globalization.CultureInfo]::InvariantCulture) }
-function Get-SceneChain([string]$f, [string]$mode, [double]$x, [string]$tag, [string]$maxH) {
+function Get-SceneChain([string]$f, [string]$mode, [double]$x, [string]$tag, [string]$cap) {
     # ffmpeg filters that frame one scene for a format, without the input and output labels
     if ($f -eq '16x9') {
-        if ($maxH) { return "scale=-2:'min(ih,$maxH)',setsar=1" }
+        if ($cap) { return "$cap,setsar=1" }
         return 'setsar=1'
     }
     $W = $FormatInfo[$f].W; $H = $FormatInfo[$f].H
     if ($mode -eq 'crop') {
-        return ("crop='min(iw,trunc(ih*{0}/{1}/2)*2)':'min(ih,trunc(iw*{1}/{0}/2)*2)':'max(0,min(iw-ow,iw*{2}-ow/2))':(ih-oh)/2,scale={0}:{1},setsar=1" -f $W, $H, (Fmt-Num $x))
+        return ("crop='min(iw,trunc(ih*{0}/{1}/2)*2)':'min(ih,trunc(iw*{1}/{0}/2)*2)':'max(0,min(iw-ow,iw*{2}-ow/2))':(ih-oh)/2,scale={0}:{1}:flags=lanczos,setsar=1" -f $W, $H, (Fmt-Num $x))
     }
-    return ('split[{2}a][{2}b];[{2}a]scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1},boxblur=25:2,eq=brightness=-0.08[{2}c];[{2}b]scale={0}:{1}:force_original_aspect_ratio=decrease[{2}d];[{2}c][{2}d]overlay=(W-w)/2:(H-h)/2,setsar=1' -f $W, $H, $tag)
+    return ('split[{2}a][{2}b];[{2}a]scale={0}:{1}:force_original_aspect_ratio=increase,crop={0}:{1},boxblur=25:2,eq=brightness=-0.08[{2}c];[{2}b]scale={0}:{1}:force_original_aspect_ratio=decrease:flags=lanczos[{2}d];[{2}c][{2}d]overlay=(W-w)/2:(H-h)/2,setsar=1' -f $W, $H, $tag)
 }
 # YouTube changes often break an older yt-dlp, and downloads get cut off now and then. So if one fails,
 # update yt-dlp and try once more before giving up. Leftovers are deleted before each try: yt-dlp would
-# take a half-finished file for a finished one.
-function Add-Download($lines, [string]$cmd, [string]$partial) {
+# take a half-finished file for a finished one. $again, when given, is the command for the second try.
+function Add-Download($lines, [string]$cmd, [string]$partial, [string]$again = $cmd) {
     $script:DownloadNo++
     $ok = 'got{0}' -f $script:DownloadNo
     $del = 'del /q {0} >nul 2>nul' -f (Q $partial)
@@ -316,16 +336,23 @@ function Add-Download($lines, [string]$cmd, [string]$partial) {
     [void]$lines.Add('echo STAGE Updating the downloader and trying again')
     [void]$lines.Add(('{0} -U >nul 2>nul' -f (Q (Join-Path $BinDir 'yt-dlp.exe'))))
     if ($partial) { [void]$lines.Add($del) }
-    [void]$lines.Add($cmd)
+    [void]$lines.Add($again)
     [void]$lines.Add('if errorlevel 1 goto fail')
     [void]$lines.Add(":$ok")
 }
 $script:DownloadNo = 0
-function Get-DownloadLine([string]$url, [string]$fmtArgs, [double]$from, [double]$to, [string]$outTemplate) {
+# Downloads one part of a video without re-encoding it, so nothing is lost. The file begins at the keyframe
+# before $from, with an edit list that makes it play from $from exactly: read it with -ss BEFORE -i.
+# The second try re-encodes instead (--force-keyframes-at-cuts), in case a video can't be cut as it is. Its
+# settings have to be spelled out: left alone, FFmpeg squeezes the picture to crf 23 before we even start.
+function Add-PartDownload($lines, [string]$url, [string]$fmtArgs, [double]$from, [double]$to, [string]$base) {
     $cookie = ''
     if ($script:S['Cookies']) { $cookie = '--cookies-from-browser ' + [string]$script:S['Cookies'] + ' ' }
-    return ('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
-        (Q (Join-Path $BinDir 'yt-dlp.exe')), (Q $BinDir), $cookie, $fmtArgs, (Q ('*{0}-{1}' -f (Fmt-Num $from), (Fmt-Num $to))), (Q $outTemplate), (Q $url))
+    $cmd = '{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --merge-output-format mp4 --remux-video mp4 -o {5}' -f `
+        (Q (Join-Path $BinDir 'yt-dlp.exe')), (Q $BinDir), $cookie, $fmtArgs, (Q ('*{0}-{1}' -f (Fmt-Num $from), (Fmt-Num $to))), (Q (Join-Path $WorkDir ($base + '.%(ext)s')))
+    $encode = '--force-keyframes-at-cuts --downloader-args "ffmpeg_o:-c:v libx264 -preset ultrafast -crf 10 -c:a aac -b:a 320k"'
+    Add-Download $lines ('{0} {1}' -f $cmd, (Q $url)) (Join-Path $WorkDir ($base + '.*')) ('{0} {1} {2}' -f $cmd, $encode, (Q $url))
+    [void]$lines.Add(('if not exist {0} goto fail' -f (Q (Join-Path $WorkDir ($base + '.mp4')))))
 }
 function Test-HasAudio([string]$path) {
     try { $o = & (Join-Path $BinDir 'ffprobe.exe') -v error -select_streams a -show_entries stream=index -of csv=p=0 $path 2>$null; return [bool]("$o".Trim()) } catch { return $true }
@@ -337,8 +364,8 @@ function Start-SceneClip($j, [string]$local) {
     $ff = Q (Join-Path $BinDir 'ffmpeg.exe')
     $qk = [string]$j.quality; if (-not $QualityInfo.Contains($qk)) { $qk = '1080' }
     $qi = $QualityInfo[$qk]
-    $ytFmt = '-f "bv*+ba/b" -S "{0}"' -f $qi.Sort
     $scenes = @($j.scenes)
+    $ytFmt = Get-SourceArgs $qk $j.formats ([bool]@($scenes | Where-Object { $_.mode -eq 'crop' }).Count)
     $total = 0.0; foreach ($s in $scenes) { $total += [double]$s.end - [double]$s.start }
     $script:Reserved.Clear()
     $outs = @(); $temps = @()
@@ -349,11 +376,10 @@ function Start-SceneClip($j, [string]$local) {
 
     # Where each scene comes from. From YouTube, scenes less than 45 s apart share one download.
     $groups = New-Object System.Collections.ArrayList
-    $hasAudio = $true; $maxH = ''
+    $hasAudio = $true; $cap = Get-CapFilter $qk
     if ($local) {
         [void]$groups.Add(@{ from = 0.0; to = [double]::MaxValue; path = $local })
         $hasAudio = Test-HasAudio $local
-        if ($qk -match '^\d+$') { $maxH = $qk }
     } else {
         foreach ($s in @($scenes | Sort-Object { [double]$_.start })) {
             $from = [math]::Max(0.0, [double]$s.start - 2); $to = [double]$s.end + 2
@@ -368,8 +394,7 @@ function Start-SceneClip($j, [string]$local) {
             $g = $groups[$n]; $temps += $g.path
             $what = 'Downloading the clip'; if ($groups.Count -gt 1) { $what = 'Downloading part {0} of {1}' -f ($n + 1), $groups.Count }
             [void]$lines.Add("echo STAGE $what")
-            Add-Download $lines (Get-DownloadLine $j.url $ytFmt $g.from $g.to (Join-Path $WorkDir ('{0}.g{1}.%(ext)s' -f $j.id, $n))) (Join-Path $WorkDir ('{0}.g{1}.*' -f $j.id, $n))
-            [void]$lines.Add(('if not exist {0} goto fail' -f (Q $g.path)))
+            Add-PartDownload $lines $j.url $ytFmt $g.from $g.to ('{0}.g{1}' -f $j.id, $n)
             # joining needs sound in every piece: give a silent video a silent track
             $mute = Join-Path $WorkDir ('{0}.g{1}.mute.mp4' -f $j.id, $n)
             [void]$lines.Add(('{0} -v error -select_streams a -show_entries stream=index -of csv=p=0 {1} | findstr "[0-9]" >nul' -f (Q (Join-Path $BinDir 'ffprobe.exe')), (Q $g.path)))
@@ -390,8 +415,7 @@ function Start-SceneClip($j, [string]$local) {
             # the thumbnail moment is outside the scenes: fetch just those two seconds
             $src = Join-Path $WorkDir ($j.id + '.thumb.mp4'); $temps += $src
             [void]$lines.Add('echo STAGE Grabbing the thumbnail frame')
-            Add-Download $lines (Get-DownloadLine $j.url $ytFmt $t ($t + 2) (Join-Path $WorkDir ($j.id + '.thumb.%(ext)s'))) (Join-Path $WorkDir ($j.id + '.thumb.*'))
-            [void]$lines.Add(('if not exist {0} goto fail' -f (Q $src)))
+            Add-PartDownload $lines $j.url $ytFmt $t ($t + 2) ($j.id + '.thumb')
         }
         [void]$lines.Add('echo STAGE Saving the thumbnail')
         foreach ($f in $j.formats) {
@@ -410,7 +434,7 @@ function Start-SceneClip($j, [string]$local) {
             $s = $scenes[$i]; $a = [double]$s.start; $len = [double]$s.end - $a; $g = $null
             foreach ($c in $groups) { if ($a -ge $c.from -and $a -lt $c.to) { $g = $c; break } }
             $in += '-ss {0} -t {1} -i {2} ' -f (Fmt-Num ($a - $g.from)), (Fmt-Num $len), (Q $g.path)
-            $fc += '[{0}:v:0]{1}[v{0}];' -f $i, (Get-SceneChain $f ([string]$s.mode) ([double]$s.x) "s$i" $maxH)
+            $fc += '[{0}:v:0]{1}[v{0}];' -f $i, (Get-SceneChain $f ([string]$s.mode) ([double]$s.x) "s$i" $cap)
             $join += "[v$i]"
             if ($hasAudio) {
                 # a 10 ms fade each side, so joins don't click
@@ -441,20 +465,17 @@ function Start-Clip($j) {
     $raw  = Join-Path $WorkDir ($j.id + '.raw.mp4')
     $tsrc = Join-Path $WorkDir ($j.id + '.thumb.mp4')
     $dur  = $j.end - $j.start
-    # Download a little either side, then cut exactly ourselves while encoding: yt-dlp's own cuts
-    # (separate video and audio streams) often run past the end time.
+    # Download a little either side, then cut exactly ourselves while encoding.
     $pad  = [Math]::Min(2.0, [double]$j.start)
     $hasThumb = ($null -ne $j.thumb)
     $needClip = -not [bool]$j.thumbOnly
     $thumbInside = $hasThumb -and $needClip -and ($j.thumb -ge $j.start) -and ($j.thumb -lt ($j.end - 0.05))
 
-    $cookie = ''
-    if ($script:S['Cookies']) { $cookie = '--cookies-from-browser ' + [string]$script:S['Cookies'] + ' ' }
-    $yt = Q (Join-Path $BinDir 'yt-dlp.exe')
     $ff = Q (Join-Path $BinDir 'ffmpeg.exe')
     $qk = [string]$j.quality; if (-not $QualityInfo.Contains($qk)) { $qk = '1080' }
     $qi = $QualityInfo[$qk]
-    $ytFmt = '-f "bv*+ba/b" -S "{0}"' -f $qi.Sort
+    $ytFmt = Get-SourceArgs $qk $j.formats ($j.mode -eq 'crop')
+    $cap = Get-CapFilter $qk
     $enc = '{0} -pix_fmt yuv420p -c:a aac -b:a {1} -movflags +faststart' -f $qi.Enc, $qi.Audio
 
     $script:Reserved.Clear()
@@ -465,11 +486,8 @@ function Start-Clip($j) {
     [void]$lines.Add(('set "PATH={0};%PATH%"' -f $BinDir))
 
     if ($needClip) {
-        $section = '*{0}-{1}' -f ($j.start - $pad).ToString('0.###', $inv), ($j.end + 2).ToString('0.###', $inv)
         [void]$lines.Add('echo STAGE Downloading the clip')
-        Add-Download $lines ('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
-            $yt, (Q $BinDir), $cookie, $ytFmt, (Q $section), (Q (Join-Path $WorkDir ($j.id + '.raw.%(ext)s'))), (Q $j.url)) (Join-Path $WorkDir ($j.id + '.raw.*'))
-        [void]$lines.Add(('if not exist {0} goto fail' -f (Q $raw)))
+        Add-PartDownload $lines $j.url $ytFmt ($j.start - $pad) ($j.end + 2) ($j.id + '.raw')
     }
 
     if ($hasThumb) {
@@ -477,11 +495,8 @@ function Start-Clip($j) {
         if (-not $thumbInside) {
             # the thumbnail moment is outside the clip: fetch just those two seconds
             $src = $tsrc; $ss = 0
-            $tsec = '*{0}-{1}' -f $j.thumb.ToString('0.###', $inv), ($j.thumb + 2).ToString('0.###', $inv)
             [void]$lines.Add('echo STAGE Grabbing the thumbnail frame')
-            Add-Download $lines ('{0} --no-playlist --newline --no-part --no-mtime --ffmpeg-location {1} {2}{3} --download-sections {4} --force-keyframes-at-cuts --merge-output-format mp4 --remux-video mp4 -o {5} {6}' -f `
-                $yt, (Q $BinDir), $cookie, $ytFmt, (Q $tsec), (Q (Join-Path $WorkDir ($j.id + '.thumb.%(ext)s'))), (Q $j.url)) (Join-Path $WorkDir ($j.id + '.thumb.*'))
-            [void]$lines.Add(('if not exist {0} goto fail' -f (Q $tsrc)))
+            Add-PartDownload $lines $j.url $ytFmt $j.thumb ($j.thumb + 2) ($j.id + '.thumb')
         }
         [void]$lines.Add('echo STAGE Saving the thumbnail')
         foreach ($f in $j.formats) {
@@ -499,8 +514,9 @@ function Start-Clip($j) {
             $outs += $out
             $fa = Get-FrameArgs $f $j.mode
             if ($fa -like '-filter_complex*') { $fa += ' -map 0:a?' }
+            elseif (-not $fa -and $cap) { $fa = '-vf "{0}"' -f $cap }   # 16:9: no bigger than the chosen quality
             [void]$lines.Add(('echo STAGE Saving {0}' -f $fi.Label))
-            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -stats -i {1} -ss {2} -t {3} {4} {5} {6}' -f $ff, (Q $raw), $pad.ToString('0.###', $inv), $dur.ToString('0.###', $inv), $fa, $enc, (Q $out)))
+            [void]$lines.Add(('{0} -y -hide_banner -loglevel error -stats -ss {1} -i {2} -t {3} {4} {5} {6}' -f $ff, $pad.ToString('0.###', $inv), (Q $raw), $dur.ToString('0.###', $inv), $fa, $enc, (Q $out)))
             [void]$lines.Add('if errorlevel 1 goto fail')
         }
     }
@@ -542,7 +558,8 @@ function Launch-Clip($j, $lines, $outs, [double]$dur, [string]$cleanup) {
 # Before downloading, look for the same YouTube video in Settings > folders (Downloads, Videos and
 # Desktop by default): by its 11-letter id in the file name (yt-dlp names files "Title [id].mp4"), or
 # else by its title, which yt-dlp reads without downloading anything. A match only counts if it is long
-# enough for the clip (and, for title matches, within 3 s of the YouTube length), checked with ffprobe.
+# enough for the clip and at least as sharp as the quality asked for (and, for title matches, within 3 s
+# of the YouTube length), checked with ffprobe.
 # Then FFmpeg cuts straight from that file: no download at all.
 $VideoExt = @('.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi')
 $script:LocalIndex = $null
@@ -604,7 +621,20 @@ function Test-LocalFits($j, [string]$path, $ytDur) {
     elseif ($null -ne $j.thumb -and [double]$j.thumb -gt $need) { $need = [double]$j.thumb + 0.1 }
     if ($d + 0.5 -lt $need) { return $false }
     if ($null -ne $ytDur -and [math]::Abs($d - [double]$ytDur) -gt 3) { return $false }
-    return $true
+    return (Test-LocalSharp $path ([string]$j.quality))
+}
+# A copy smaller than the quality asked for ('best' asks for at least 1080p) is skipped: YouTube may have better.
+function Test-LocalSharp([string]$path, [string]$qk) {
+    $n = 1080; if ($qk -match '^\d+$') { $n = [int]$qk }
+    try {
+        $o = & (Join-Path $BinDir 'ffprobe.exe') -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x $path 2>$null | Select-Object -First 1
+        if ([string]$o -notmatch '^(\d+)x(\d+)') { return $true }
+        $short = [math]::Min([int]$Matches[1], [int]$Matches[2]); $long = [math]::Max([int]$Matches[1], [int]$Matches[2])
+    } catch { return $true }
+    # wide films are short on height, so either side reaching the size is enough
+    if ($short -ge $n * 0.95 -or $long -ge $n * 16 / 9 * 0.95) { return $true }
+    Write-Log ('skipped the copy on this PC, only {0}x{1}: {2}' -f $long, $short, $path)
+    return $false
 }
 function Use-Local($j, [string]$path) {
     $j['localFile'] = $path
@@ -666,6 +696,7 @@ function Start-LocalClip($j, [string]$src) {
     $dur = $j.end - $j.start
     $qk = [string]$j.quality; if (-not $QualityInfo.Contains($qk)) { $qk = '1080' }
     $qi = $QualityInfo[$qk]
+    $cap = Get-CapFilter $qk
     $enc = '{0} -pix_fmt yuv420p -c:a aac -b:a {1} -movflags +faststart -sn -dn' -f $qi.Enc, $qi.Audio
     $script:Reserved.Clear()
     $outs = @()
@@ -688,7 +719,7 @@ function Start-LocalClip($j, [string]$src) {
             $outs += $out
             $fa = Get-FrameArgs $f $j.mode
             if ($fa -like '-filter_complex*') { $fa += ' -map 0:a:0?' }
-            elseif (-not $fa -and $qk -match '^\d+$') { $fa = "-vf ""scale=-2:'min(ih,$qk)'""" }   # 16:9: no bigger than the chosen quality
+            elseif (-not $fa -and $cap) { $fa = '-vf "{0}"' -f $cap }   # 16:9: no bigger than the chosen quality
             [void]$lines.Add(('echo STAGE Saving {0} from your PC copy' -f $fi.Label))
             [void]$lines.Add(('{0} -y -hide_banner -loglevel error -stats -ss {1} -i {2} -t {3} {4} {5} {6}' -f $ff, ([double]$j.start).ToString('0.###', $inv), (Q $src), $dur.ToString('0.###', $inv), $fa, $enc, (Q $out)))
             [void]$lines.Add('if errorlevel 1 goto fail')
@@ -1095,8 +1126,7 @@ function Start-Prep($a) {
                 $from = [math]::Max(0.0, $s - 2)
                 $src = Join-Path $WorkDir ($p.id + '.raw.mp4'); $ss = $s - $from
                 [void]$lines.Add('echo STAGE Getting this part')
-                Add-Download $lines (Get-DownloadLine $p.url '-f "b[height<=360]/bv*[height<=480]+ba/b"' $from ($e + 1) (Join-Path $WorkDir ($p.id + '.raw.%(ext)s'))) (Join-Path $WorkDir ($p.id + '.raw.*'))
-                [void]$lines.Add(('if not exist {0} goto fail' -f (Q $src)))
+                Add-PartDownload $lines $p.url '-f "b[height<=360]/bv*[height<=480]+ba/b"' $from ($e + 1) ($p.id + '.raw')
             }
             $out = Q (Join-Path $WorkDir ($p.id + '.part.mp4'))
             [void]$lines.Add('echo STAGE Making the preview')
