@@ -63,7 +63,9 @@ PC. If Crave Clipper isn't running there, the page waits and loads the timeline 
 - Scenes play in the order of the list (up to 12). They can come from different parts of the video.
 - 4:5 and 9:16 framing is per scene: **Fit**, or **Fill** with the crop moved left or right.
 - **Play the clip** shows the joined clip with its framing before you press **Clip it**.
-- Keys: Space play, arrows one frame (Shift: one second), up/down previous/next shot, A add shot, I/O start
+- Under the picture: play/pause, back and forward 5 seconds, a seek bar for the loaded part, sound and full
+  screen. Clicking the picture also plays and pauses.
+- Keys: Space play and pause, J/L back and forward 5 seconds, arrows one frame (Shift: one second), up/down previous/next shot, A add shot, I/O start
   and end, [ and ] play the start and the end, S split, Delete remove, Ctrl+Z undo.
 - For other AIs: the page is `docs/timeline.js`. The PC supplies the pictures (`Start-Prep`, `Update-Preps`)
   and cuts scene jobs in `Start-SceneClip`. Jobs from any source can carry scenes in place of `start` and
